@@ -1,9 +1,10 @@
 ---
 title: Pipeline
-description: The nine steps that run on every gated push.
+description: The fixed validation steps for gate and direct runs.
 ---
 
 The pipeline runs a fixed, opinionated sequence of steps. Order is not configurable. What each step runs *is*.
+Gate runs execute the full sequence. Direct current-worktree runs use the same sequence but pre-skip `rebase`, `push`, `pr`, and `ci` by default.
 
 ```
 intent → rebase → review → test → document → lint → push → pr → ci

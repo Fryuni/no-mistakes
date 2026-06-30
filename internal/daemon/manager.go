@@ -252,10 +252,59 @@ func (m *RunManager) HandleRerun(ctx context.Context, repoID, branch string, ski
 	return m.startRun(ctx, repo, branch, headSHA, baseSHA, "rerun", skipSteps, intent)
 }
 
+// HandleRunDirect creates a new run in the caller's current clone/worktree.
+func (m *RunManager) HandleRunDirect(ctx context.Context, params *ipc.RunDirectParams) (string, error) {
+	repo, err := m.db.GetRepo(params.RepoID)
+	if err != nil {
+		return "", fmt.Errorf("get repo: %w", err)
+	}
+	if repo == nil {
+		return "", fmt.Errorf("unknown repo %s", params.RepoID)
+	}
+
+	directRepo := *repo
+	directRepo.WorkingPath = params.WorkDir
+	skipSteps := append([]types.StepName{
+		types.StepRebase,
+		types.StepPush,
+		types.StepPR,
+		types.StepCI,
+	}, params.SkipSteps...)
+
+	return m.startRunWithOptions(ctx, repo, params.Branch, params.HeadSHA, params.BaseSHA, "direct", skipSteps, params.Intent, startRunOptions{
+		mode:         db.RunModeDirect,
+		workDir:      params.WorkDir,
+		executorRepo: &directRepo,
+	})
+}
+
+type startRunOptions struct {
+	mode                   string
+	workDir                string
+	createDetachedWorktree bool
+	copyLocalUserIdentity  bool
+	fetchTrustedConfig     bool
+	cleanupWorktree        bool
+	executorRepo           *db.Repo
+}
+
 // startRun creates a run, sets up a worktree, and launches pipeline execution.
 // A non-empty intent is stamped onto the run as agent-supplied, so the intent
 // step uses it instead of inferring from transcripts.
 func (m *RunManager) startRun(ctx context.Context, repo *db.Repo, branch, headSHA, baseSHA, trigger string, skipSteps []types.StepName, intent string) (string, error) {
+	return m.startRunWithOptions(ctx, repo, branch, headSHA, baseSHA, trigger, skipSteps, intent, startRunOptions{
+		createDetachedWorktree: true,
+		copyLocalUserIdentity:  true,
+		fetchTrustedConfig:     true,
+		cleanupWorktree:        true,
+	})
+}
+
+func (m *RunManager) startRunWithOptions(ctx context.Context, repo *db.Repo, branch, headSHA, baseSHA, trigger string, skipSteps []types.StepName, intent string, opts startRunOptions) (string, error) {
+	mode := opts.mode
+	if mode == "" {
+		mode = db.RunModeGate
+	}
 	branchRole := telemetryBranchRole(branch, repo.DefaultBranch)
 	trackStartFailure := func(stage string) {
 		telemetry.Track("run", telemetry.Fields{
@@ -279,11 +328,11 @@ func (m *RunManager) startRun(ctx context.Context, repo *db.Repo, branch, headSH
 	branchMu.Lock()
 	defer branchMu.Unlock()
 
-	// Cancel any active run for this repo+branch.
-	m.cancelActiveRuns(repo.ID, branch)
+	// Cancel any active run for this repo+branch+mode.
+	m.cancelActiveRuns(repo.ID, branch, mode)
 
 	// Create run record.
-	run, err := m.db.InsertRun(repo.ID, branch, headSHA, baseSHA)
+	run, err := m.db.InsertRun(repo.ID, branch, headSHA, baseSHA, mode)
 	if err != nil {
 		trackStartFailure("create_run")
 		return "", fmt.Errorf("create run: %w", err)
@@ -305,19 +354,32 @@ func (m *RunManager) startRun(ctx context.Context, repo *db.Repo, branch, headSH
 		}
 	}
 
-	// Create worktree from the gate bare repo.
 	gateDir := m.paths.RepoDir(repo.ID)
-	wtDir := m.paths.WorktreeDir(repo.ID, run.ID)
-	if err := git.WorktreeAdd(ctx, gateDir, wtDir, headSHA); err != nil {
-		m.db.UpdateRunError(run.ID, fmt.Sprintf("create worktree: %s", err))
-		trackStartFailure("create_worktree")
-		return "", fmt.Errorf("create worktree: %w", err)
+	wtDir := opts.workDir
+	if wtDir == "" {
+		wtDir = m.paths.WorktreeDir(repo.ID, run.ID)
 	}
-	if err := git.CopyLocalUserIdentity(ctx, repo.WorkingPath, wtDir); err != nil {
-		m.db.UpdateRunError(run.ID, fmt.Sprintf("configure worktree git identity: %s", err))
-		trackStartFailure("configure_worktree_identity")
-		return "", fmt.Errorf("configure worktree git identity: %w", err)
+	executorRepo := repo
+	if opts.executorRepo != nil {
+		executorRepo = opts.executorRepo
 	}
+
+	if opts.createDetachedWorktree {
+		// Create worktree from the gate bare repo.
+		if err := git.WorktreeAdd(ctx, gateDir, wtDir, headSHA); err != nil {
+			m.db.UpdateRunError(run.ID, fmt.Sprintf("create worktree: %s", err))
+			trackStartFailure("create_worktree")
+			return "", fmt.Errorf("create worktree: %w", err)
+		}
+		if opts.copyLocalUserIdentity {
+			if err := git.CopyLocalUserIdentity(ctx, repo.WorkingPath, wtDir); err != nil {
+				m.db.UpdateRunError(run.ID, fmt.Sprintf("configure worktree git identity: %s", err))
+				trackStartFailure("configure_worktree_identity")
+				return "", fmt.Errorf("configure worktree git identity: %w", err)
+			}
+		}
+	}
+
 	// Fetch the trusted default branch and resolve it to an exact commit SHA
 	// before any read. Reading the trusted config at this pinned SHA (rather
 	// than the origin/<defaultBranch> remote-tracking ref) is what makes a
@@ -328,7 +390,7 @@ func (m *RunManager) startRun(ctx context.Context, repo *db.Repo, branch, headSH
 	// repo by a previous run could serve a trusted copy that the live default
 	// branch has already removed — silently running stale shell.
 	var trustedSHA string
-	if repo.DefaultBranch != "" {
+	if opts.fetchTrustedConfig && repo.DefaultBranch != "" {
 		if err := git.FetchRemoteBranch(ctx, wtDir, "origin", repo.DefaultBranch); err != nil {
 			slog.Warn("failed to fetch default branch into worktree; trusted config disabled (commands/agent from pushed branch will be dropped)", "run_id", run.ID, "branch", repo.DefaultBranch, "error", err)
 		} else if sha, err := git.ResolveRef(ctx, wtDir, "refs/remotes/origin/"+repo.DefaultBranch); err != nil {
@@ -342,7 +404,7 @@ func (m *RunManager) startRun(ctx context.Context, repo *db.Repo, branch, headSH
 	// If setup fails before the goroutine launches, we must clean up here.
 	bgOwnsWorktree := false
 	defer func() {
-		if !bgOwnsWorktree {
+		if opts.cleanupWorktree && !bgOwnsWorktree {
 			if rmErr := git.WorktreeRemove(context.Background(), gateDir, wtDir); rmErr != nil {
 				slog.Warn("failed to remove worktree during setup cleanup", "path", wtDir, "error", rmErr)
 			}
@@ -361,30 +423,33 @@ func (m *RunManager) startRun(ctx context.Context, repo *db.Repo, branch, headSH
 		trackStartFailure("load_repo_config")
 		return "", fmt.Errorf("load repo config: %w", err)
 	}
-	// SECURITY: load the code-executing selection fields (commands.* and
-	// agent) from the trusted default-branch copy of .no-mistakes.yaml rather
-	// than the pushed SHA. The worktree is checked out at headSHA (the
-	// contributor's branch), so reading repoCfg above would honor a
-	// contributor's commands/agent and let any pushed SHA run arbitrary shell
-	// (sh -c) or pick the launched agent (incl. acp: targets) on the daemon
-	// host with the maintainer's env (GH_TOKEN, SSH agent, ...).
-	// EffectiveRepoConfig replaces commands + agent with the trusted
-	// default-branch values unless the maintainer has explicitly opted in.
-	//
-	// allow_repo_commands is itself read ONLY from the trusted copy: a
-	// contributor cannot self-enable it from the pushed branch. With no
-	// trusted copy (fetch failed, no default branch, or no file on it) the
-	// opt-in is false and commands/agent are forced empty — fail closed.
-	trustedRepoCfg := loadTrustedRepoConfig(ctx, wtDir, trustedSHA, run.ID)
-	allowRepoCommands := trustedRepoCfg != nil && trustedRepoCfg.AllowRepoCommands
-	effectiveRepoCfg := config.EffectiveRepoConfig(repoCfg, trustedRepoCfg, allowRepoCommands)
-	if allowRepoCommands {
-		slog.Warn("allow_repo_commands is enabled on the default branch: honoring commands/agent from pushed branch", "run_id", run.ID, "branch", branch)
-	} else if repoCfg.Commands != effectiveRepoCfg.Commands || repoCfg.Agent != effectiveRepoCfg.Agent {
-		// Surface the silent override so a maintainer who shipped a commands.*
-		// or agent change on a feature branch understands why it did not run.
-		// This is not an error: it is the secure default in action.
-		slog.Info("repo commands/agent loaded from default branch, not pushed branch", "run_id", run.ID, "branch", branch, "default_branch", repo.DefaultBranch)
+	effectiveRepoCfg := repoCfg
+	if opts.fetchTrustedConfig {
+		// SECURITY: load the code-executing selection fields (commands.* and
+		// agent) from the trusted default-branch copy of .no-mistakes.yaml rather
+		// than the pushed SHA. The worktree is checked out at headSHA (the
+		// contributor's branch), so reading repoCfg above would honor a
+		// contributor's commands/agent and let any pushed SHA run arbitrary shell
+		// (sh -c) or pick the launched agent (incl. acp: targets) on the daemon
+		// host with the maintainer's env (GH_TOKEN, SSH agent, ...).
+		// EffectiveRepoConfig replaces commands + agent with the trusted
+		// default-branch values unless the maintainer has explicitly opted in.
+		//
+		// allow_repo_commands is itself read ONLY from the trusted copy: a
+		// contributor cannot self-enable it from the pushed branch. With no
+		// trusted copy (fetch failed, no default branch, or no file on it) the
+		// opt-in is false and commands/agent are forced empty — fail closed.
+		trustedRepoCfg := loadTrustedRepoConfig(ctx, wtDir, trustedSHA, run.ID)
+		allowRepoCommands := trustedRepoCfg != nil && trustedRepoCfg.AllowRepoCommands
+		effectiveRepoCfg = config.EffectiveRepoConfig(repoCfg, trustedRepoCfg, allowRepoCommands)
+		if allowRepoCommands {
+			slog.Warn("allow_repo_commands is enabled on the default branch: honoring commands/agent from pushed branch", "run_id", run.ID, "branch", branch)
+		} else if repoCfg.Commands != effectiveRepoCfg.Commands || repoCfg.Agent != effectiveRepoCfg.Agent {
+			// Surface the silent override so a maintainer who shipped a commands.*
+			// or agent change on a feature branch understands why it did not run.
+			// This is not an error: it is the secure default in action.
+			slog.Info("repo commands/agent loaded from default branch, not pushed branch", "run_id", run.ID, "branch", branch, "default_branch", repo.DefaultBranch)
+		}
 	}
 	cfg := config.Merge(globalCfg, effectiveRepoCfg)
 
@@ -437,7 +502,7 @@ func (m *RunManager) startRun(ctx context.Context, repo *db.Repo, branch, headSH
 	m.mu.Unlock()
 
 	// Background goroutine now owns worktree cleanup.
-	bgOwnsWorktree = true
+	bgOwnsWorktree = opts.cleanupWorktree
 
 	// Launch pipeline in background.
 	m.wg.Add(1)
@@ -473,9 +538,11 @@ func (m *RunManager) startRun(ctx context.Context, repo *db.Repo, branch, headSH
 			ag.Close()
 			// Close subscriber channels for this run.
 			m.closeSubscribers(run.ID)
-			// Clean up worktree.
-			if rmErr := git.WorktreeRemove(context.Background(), gateDir, wtDir); rmErr != nil {
-				slog.Warn("failed to remove worktree", "path", wtDir, "error", rmErr)
+			if opts.cleanupWorktree {
+				// Clean up worktree.
+				if rmErr := git.WorktreeRemove(context.Background(), gateDir, wtDir); rmErr != nil {
+					slog.Warn("failed to remove worktree", "path", wtDir, "error", rmErr)
+				}
 			}
 			// Remove tracking.
 			m.mu.Lock()
@@ -485,7 +552,7 @@ func (m *RunManager) startRun(ctx context.Context, repo *db.Repo, branch, headSH
 			m.mu.Unlock()
 		}()
 
-		if err := executor.Execute(runCtx, run, repo, wtDir); err != nil {
+		if err := executor.Execute(runCtx, run, executorRepo, wtDir); err != nil {
 			fields := telemetry.Fields{
 				"action":      "finished",
 				"trigger":     trigger,
@@ -609,7 +676,7 @@ func (m *RunManager) HandleCancel(runID string) error {
 // concurrent pushes to upstream.
 // The cancellation cause is propagated to the executor via context.Cause,
 // which uses it as the run's error message in the DB.
-func (m *RunManager) cancelActiveRuns(repoID, branch string) {
+func (m *RunManager) cancelActiveRuns(repoID, branch, mode string) {
 	runs, err := m.db.GetRunsByRepo(repoID)
 	if err != nil {
 		slog.Error("failed to query active runs for cancellation", "repo", repoID, "branch", branch, "error", err)
@@ -618,7 +685,7 @@ func (m *RunManager) cancelActiveRuns(repoID, branch string) {
 
 	var toWait []chan struct{}
 	for _, run := range runs {
-		if run.Branch != branch {
+		if run.Branch != branch || run.Mode != mode {
 			continue
 		}
 		if run.Status != types.RunPending && run.Status != types.RunRunning {

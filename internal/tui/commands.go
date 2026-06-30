@@ -52,24 +52,17 @@ func canRerun(run *ipc.RunInfo) bool {
 }
 
 func (m Model) rerunCmd(requestID uint64) tea.Cmd {
-	if !canRerun(m.run) || m.client == nil || m.run == nil {
+	if !canRerun(m.run) || m.controller == nil || m.run == nil {
 		return nil
 	}
 	repoID := m.run.RepoID
 	branch := m.run.Branch
 	return func() tea.Msg {
-		var rerun ipc.RerunResult
-		if err := m.client.Call(ipc.MethodRerun, &ipc.RerunParams{RepoID: repoID, Branch: branch}, &rerun); err != nil {
+		run, err := m.controller.Rerun(repoID, branch)
+		if err != nil {
 			return rerunErrMsg{err: err, requestID: requestID}
 		}
-		var result ipc.GetRunResult
-		if err := m.client.Call(ipc.MethodGetRun, &ipc.GetRunParams{RunID: rerun.RunID}, &result); err != nil {
-			return rerunErrMsg{err: fmt.Errorf("load rerun: %w", err), requestID: requestID}
-		}
-		if result.Run == nil {
-			return rerunErrMsg{err: fmt.Errorf("load rerun: run %s not found", rerun.RunID), requestID: requestID}
-		}
-		return rerunStartedMsg{run: result.Run, requestID: requestID}
+		return rerunStartedMsg{run: run, requestID: requestID}
 	}
 }
 
@@ -100,7 +93,7 @@ func (m Model) maybeAutoApproveCmd() tea.Cmd {
 
 func (m Model) respondCmd(action types.ApprovalAction) tea.Cmd {
 	step := awaitingStep(m.steps)
-	if step == nil {
+	if step == nil || m.controller == nil {
 		return nil
 	}
 	if action == types.ActionFix {
@@ -136,8 +129,7 @@ func (m Model) respondCmd(action types.ApprovalAction) tea.Cmd {
 				params.AddedFindings = append([]types.Finding(nil), added...)
 			}
 		}
-		var result ipc.RespondResult
-		err := m.client.Call(ipc.MethodRespond, params, &result)
+		err := m.controller.Respond(params)
 		if err != nil {
 			return errMsg{err}
 		}
@@ -146,13 +138,11 @@ func (m Model) respondCmd(action types.ApprovalAction) tea.Cmd {
 }
 
 func (m Model) cancelRunCmd() tea.Cmd {
-	if m.runID == "" {
+	if m.runID == "" || m.controller == nil {
 		return nil
 	}
 	return func() tea.Msg {
-		params := &ipc.CancelRunParams{RunID: m.runID}
-		var result ipc.CancelRunResult
-		err := m.client.Call(ipc.MethodCancelRun, params, &result)
+		err := m.controller.CancelRun(m.runID)
 		if err != nil {
 			return errMsg{err}
 		}
@@ -161,10 +151,11 @@ func (m Model) cancelRunCmd() tea.Cmd {
 }
 
 func (m Model) subscribeCmd() tea.Cmd {
+	if m.controller == nil {
+		return nil
+	}
 	return func() tea.Msg {
-		events, cancel, err := ipc.Subscribe(m.socketPath, &ipc.SubscribeParams{
-			RunID: m.runID,
-		})
+		events, cancel, err := m.controller.Subscribe(m.runID)
 		if err != nil {
 			return subscriptionErrMsg{err: fmt.Errorf("subscribe: %w", err), subscriptionID: m.subscriptionID}
 		}

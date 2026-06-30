@@ -10,6 +10,7 @@ import (
 // JSON-RPC 2.0 method names.
 const (
 	MethodPushReceived = "push_received"
+	MethodRunDirect    = "run_direct"
 	MethodGetRun       = "get_run"
 	MethodGetRuns      = "get_runs"
 	MethodGetActiveRun = "get_active_run"
@@ -70,6 +71,17 @@ type PushReceivedParams struct {
 	Intent    string           `json:"intent,omitempty"`
 }
 
+// RunDirectParams requests a run in the caller's current clone/worktree.
+type RunDirectParams struct {
+	RepoID    string           `json:"repo_id"`
+	Branch    string           `json:"branch"`
+	HeadSHA   string           `json:"head_sha"`
+	BaseSHA   string           `json:"base_sha"`
+	WorkDir   string           `json:"work_dir"`
+	SkipSteps []types.StepName `json:"skip_steps,omitempty"`
+	Intent    string           `json:"intent,omitempty"`
+}
+
 // GetRunParams requests a single run by ID.
 type GetRunParams struct {
 	RunID string `json:"run_id"`
@@ -85,6 +97,7 @@ type GetRunsParams struct {
 type GetActiveRunParams struct {
 	RepoID string `json:"repo_id"`
 	Branch string `json:"branch,omitempty"`
+	Mode   string `json:"mode,omitempty"`
 }
 
 // RerunParams requests a new run for the latest gate head on a branch.
@@ -132,6 +145,11 @@ type ShutdownParams struct{}
 
 // PushReceivedResult confirms the push was accepted.
 type PushReceivedResult struct {
+	RunID string `json:"run_id"`
+}
+
+// RunDirectResult confirms a direct run was accepted.
+type RunDirectResult struct {
 	RunID string `json:"run_id"`
 }
 
@@ -184,6 +202,7 @@ type RunInfo struct {
 	Branch  string          `json:"branch"`
 	HeadSHA string          `json:"head_sha"`
 	BaseSHA string          `json:"base_sha"`
+	Mode    string          `json:"mode"`
 	Status  types.RunStatus `json:"status"`
 	PRURL   *string         `json:"pr_url,omitempty"`
 	Error   *string         `json:"error,omitempty"`

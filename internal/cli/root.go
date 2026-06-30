@@ -1,6 +1,8 @@
 package cli
 
 import (
+	"context"
+	"crypto/sha256"
 	"errors"
 	"fmt"
 	"io"
@@ -52,11 +54,16 @@ func Execute() int {
 
 func newRootCmd() *cobra.Command {
 	var autoYes bool
+	var direct bool
+	var intent string
 	var skipValue string
-
 	cmd := &cobra.Command{
-		Use:     "no-mistakes",
-		Short:   "Local Git proxy that validates code before pushing to the configured target",
+		Use:   "no-mistakes",
+		Short: "Validate code changes through the gate or a daemonless TUI run",
+		Long: "Run without a subcommand to attach to the current branch run or start the setup wizard.\n\n" +
+			"Use --direct to start an interactive current-worktree run without starting the daemon,\n" +
+			"creating a gate remote, pushing, opening a PR, or watching CI. Direct runs still\n" +
+			"require a clean committed non-default branch and skip rebase, push, PR, and CI by default.",
 		Version: buildinfo.String(),
 		PersistentPreRun: func(cmd *cobra.Command, args []string) {
 			setColorProfileForOutput(cmd.OutOrStdout())
@@ -65,14 +72,17 @@ func newRootCmd() *cobra.Command {
 		SilenceErrors: true,
 		SilenceUsage:  true,
 		// When run without a subcommand, attach to the current branch run or
-		// route users into the setup wizard when no run is active. The default
-		// wizard flow is interactive, while --yes auto-accepts defaults and can
-		// still fall back to headless mode when no TTY is available.
+		// route users into the setup wizard when no run is active. --direct
+		// bypasses the daemon/wizard flow and starts a local current-worktree
+		// run directly in the TUI.
 		RunE: func(cmd *cobra.Command, args []string) error {
 			return trackCommand("root", func() error {
 				skipSteps, err := parseSkipSteps(skipValue)
 				if err != nil {
 					return err
+				}
+				if direct {
+					return runDirectTUI(cmd, skipSteps, intent)
 				}
 				return attachRun(cmd.Context(), cmd.OutOrStdout(), "", true, autoYes, skipSteps)
 			})
@@ -81,6 +91,8 @@ func newRootCmd() *cobra.Command {
 
 	cmd.Flags().BoolVarP(&autoYes, "yes", "y", false, "run setup wizard and accept defaults automatically")
 	cmd.Flags().StringVar(&skipValue, "skip", "", "comma-separated pipeline steps to skip for a new run")
+	cmd.Flags().BoolVar(&direct, "direct", false, "start a daemonless TUI run in the current worktree")
+	cmd.Flags().StringVar(&intent, "intent", "", "describe the goal for a new direct run")
 
 	cmd.AddCommand(newInitCmd())
 	cmd.AddCommand(newEjectCmd())
@@ -130,6 +142,39 @@ func findRepo(d *db.DB) (*db.Repo, error) {
 		return nil, fmt.Errorf("repo not initialized (run 'no-mistakes init' first)")
 	}
 	return repo, nil
+}
+
+// findOrRegisterDirectRepo looks up the repo for the current git worktree and,
+// when it has not gone through gate init, records it in the database without
+// provisioning any gate remote or bare repo artifacts.
+func findOrRegisterDirectRepo(ctx context.Context, d *db.DB, workDir string) (*db.Repo, error) {
+	gitRoot, err := git.FindGitRoot(workDir)
+	if err != nil {
+		return nil, fmt.Errorf("not in a git repository")
+	}
+	repo, err := d.GetRepoByPath(gitRoot)
+	if err != nil {
+		return nil, fmt.Errorf("get repo: %w", err)
+	}
+	if repo != nil {
+		return repo, nil
+	}
+
+	upstreamURL, err := git.GetRemoteURL(ctx, gitRoot, "origin")
+	if err != nil {
+		upstreamURL = ""
+	}
+	defaultBranch := git.DefaultBranch(ctx, gitRoot, "origin")
+	repo, err = d.InsertRepoWithID(directRepoID(gitRoot), gitRoot, upstreamURL, defaultBranch)
+	if err != nil {
+		return nil, fmt.Errorf("register repo: %w", err)
+	}
+	return repo, nil
+}
+
+func directRepoID(absPath string) string {
+	h := sha256.Sum256([]byte(absPath))
+	return fmt.Sprintf("%x", h[:6])
 }
 
 // openResources initializes paths, ensures directories exist, and opens the DB.

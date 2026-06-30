@@ -118,8 +118,9 @@ A long-running background process that manages pipeline runs. It:
 - Persists state to SQLite
 - Streams events to connected TUI clients via IPC
 
-The installer prefers setting up the daemon as a managed background service, and `no-mistakes`, `init`, `attach`, `rerun`, and `update` make sure the daemon is running when needed.
+The installer prefers setting up the daemon as a managed background service, and `no-mistakes`, `init`, `attach`, `rerun`, and `update` make sure the daemon is running when gate-mode work needs it.
 Bare `no-mistakes` then attaches to the active run on the current branch when one exists, or routes to the setup wizard when it needs to create a new branch/run.
+`no-mistakes --direct --intent "..."` is the exception: it starts an in-process run manager, opens the TUI against that controller, and never starts the daemon or creates gate repo artifacts.
 If managed service install or startup is unavailable or fails, startup falls back to a detached daemon process.
 `update` resets the daemon after replacing the binary when the daemon is running or stale daemon artifacts exist.
 If pending or running pipeline runs exist, `update` warns that restarting the daemon can cause those runs to fail and prompts before continuing.
@@ -146,7 +147,7 @@ That timestamp is observability only and does not alter approval behavior.
 
 ### IPC
 
-Communication between the CLI and daemon uses JSON-RPC 2.0 over the Unix socket. The `subscribe` method streams real-time events (step progress, log chunks, findings) to the TUI, while the `axi` commands use request/response IPC for non-interactive agent control.
+Communication between the CLI and daemon uses JSON-RPC 2.0 over the Unix socket. In gate mode, the `subscribe` method streams real-time events (step progress, log chunks, findings) to the TUI, while the `axi` commands use request/response IPC for non-interactive agent control. Direct TUI runs use the same event/controller interface in-process instead of daemon IPC.
 
 ### Database
 

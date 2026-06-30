@@ -99,6 +99,7 @@ For GitHub fork contributions, keep `origin` pointed at the parent repository an
 
 From the TUI you act on each **finding**: **auto-fix** ones are applied for you (or approve to let them), **ask-user** ones are a judgement call you approve, fix, or skip.
 Once every check is green, the gate forwards your branch to the configured push target and opens the PR for you, so there is no manual `git push origin` and no hand-written PR body.
+For an interactive local run without initializing the gate or starting the daemon, use `no-mistakes --direct --intent "..."` from a clean committed feature branch; it runs in the current worktree and skips rebase, push, PR, and CI by default.
 Prefer to let your coding agent drive the same flow headlessly?
 Use `/no-mistakes` (see below).
 
@@ -107,7 +108,7 @@ Use `/no-mistakes` (see below).
 Every change runs through the same pipeline. Pick the entry point that fits how you're working when the change is ready:
 
 - **`git push no-mistakes`** - the explicit Git path. Push a committed branch to the gate remote instead of `origin`.
-- **`no-mistakes`** - the TUI. Run it after making changes (no commit needed) and a wizard walks you through creating a branch, committing, and pushing through the gate, then attaches to the run. `no-mistakes -y` does all of that automatically.
+- **`no-mistakes`** - the TUI. Run it after making changes (no commit needed) and a wizard walks you through creating a branch, committing, and pushing through the gate, then attaches to the run. `no-mistakes -y` does all of that automatically. Use `no-mistakes --direct --intent "..."` for the same interactive TUI without the daemon/gate; it validates the current clean committed feature branch in place and skips rebase, push, PR, and CI.
 - **`/no-mistakes`** - the agent skill. Tell the coding agent to do a task and gate it with `/no-mistakes <task>`, or use bare `/no-mistakes` to gate existing committed work. It runs the pipeline, has the pipeline apply safe fixes, and stops to ask you about anything that needs a human call.
 
 `no-mistakes init` installs the `/no-mistakes` skill for Claude Code and other agents. Under the hood the skill drives `no-mistakes axi`, a non-interactive TOON interface to the same approval flow.

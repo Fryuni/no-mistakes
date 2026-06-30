@@ -9,7 +9,9 @@ import (
 
 	"github.com/kunchenguid/no-mistakes/internal/daemon"
 	"github.com/kunchenguid/no-mistakes/internal/db"
+	"github.com/kunchenguid/no-mistakes/internal/git"
 	"github.com/kunchenguid/no-mistakes/internal/ipc"
+	"github.com/kunchenguid/no-mistakes/internal/paths"
 	"github.com/kunchenguid/no-mistakes/internal/telemetry"
 	"github.com/kunchenguid/no-mistakes/internal/tui"
 	"github.com/kunchenguid/no-mistakes/internal/types"
@@ -20,6 +22,9 @@ import (
 )
 
 var runTUI = tui.Run
+var runTUIWithController = func(_ context.Context, p *paths.Paths, controller tui.Controller, run *ipc.RunInfo, latestVersion string) error {
+	return tui.RunWithController(controller, run, latestVersion)
+}
 var terminalInteractive = isInteractive
 
 // attachRun is the shared logic for attaching to a pipeline run. It's used by
@@ -148,6 +153,154 @@ func attachRun(ctx context.Context, w io.Writer, runID string, rootDefault bool,
 	})
 
 	return runTUI(p.Socket(), client, run, update.CachedLatestVersion())
+}
+
+type directTUIController struct {
+	manager   *daemon.RunManager
+	database  *db.DB
+	repo      *db.Repo
+	workDir   string
+	skipSteps []types.StepName
+	intent    string
+}
+
+var _ tui.Controller = (*directTUIController)(nil)
+
+func runDirectTUI(cmd *cobra.Command, skipSteps []types.StepName, intent string) error {
+	ctx := cmd.Context()
+	p, d, err := openResources()
+	if err != nil {
+		return err
+	}
+	defer d.Close()
+
+	repo, err := findOrRegisterDirectRepo(ctx, d, ".")
+	if err != nil {
+		return err
+	}
+	branch, err := git.CurrentBranch(ctx, ".")
+	if err != nil {
+		return fmt.Errorf("get current branch: %w", err)
+	}
+	if branch == "HEAD" {
+		return fmt.Errorf("detached HEAD: check out a branch before validating")
+	}
+	if err := directPreflight(ctx, repo, repo.WorkingPath, branch); err != nil {
+		return err
+	}
+	headSHA, err := git.Run(ctx, ".", "rev-parse", "HEAD")
+	if err != nil {
+		return fmt.Errorf("get current HEAD: %w", err)
+	}
+
+	manager := daemon.NewRunManager(d, p, nil)
+	controller := &directTUIController{
+		manager:   manager,
+		database:  d,
+		repo:      repo,
+		workDir:   repo.WorkingPath,
+		skipSteps: append([]types.StepName(nil), skipSteps...),
+		intent:    intent,
+	}
+	runID, err := controller.startDirectRun(ctx, branch, headSHA)
+	if err != nil {
+		manager.Shutdown()
+		return err
+	}
+	run, err := loadRunInfo(d, runID)
+	if err != nil {
+		manager.Shutdown()
+		return err
+	}
+
+	telemetry.Pageview("/tui", telemetry.Fields{
+		"entrypoint": "direct",
+		"run_status": run.Status,
+	})
+	defer manager.Shutdown()
+	return runTUIWithController(ctx, p, controller, run, update.CachedLatestVersion())
+}
+
+func (c *directTUIController) Respond(params *ipc.RespondParams) error {
+	return c.manager.HandleRespondWithOverrides(params.RunID, params.Step, params.Action, params.FindingIDs, params.Instructions, params.AddedFindings)
+}
+
+func (c *directTUIController) CancelRun(runID string) error {
+	return c.manager.HandleCancel(runID)
+}
+
+func (c *directTUIController) Subscribe(runID string) (<-chan ipc.Event, func(), error) {
+	events, cancel := c.manager.Subscribe(runID)
+	return events, cancel, nil
+}
+
+func (c *directTUIController) Rerun(repoID, branch string) (*ipc.RunInfo, error) {
+	if repoID != "" && repoID != c.repo.ID {
+		return nil, fmt.Errorf("repo %s is not managed by this direct TUI session", repoID)
+	}
+	ctx := context.Background()
+	currentBranch, err := git.CurrentBranch(ctx, c.workDir)
+	if err != nil {
+		return nil, fmt.Errorf("get current branch: %w", err)
+	}
+	if branch == "" {
+		branch = currentBranch
+	} else if currentBranch != branch {
+		return nil, fmt.Errorf("current branch %q does not match run branch %q", currentBranch, branch)
+	}
+	if err := directPreflight(ctx, c.repo, c.workDir, branch); err != nil {
+		return nil, err
+	}
+	headSHA, err := git.Run(ctx, c.workDir, "rev-parse", "HEAD")
+	if err != nil {
+		return nil, fmt.Errorf("get current HEAD: %w", err)
+	}
+	runID, err := c.startDirectRun(ctx, branch, headSHA)
+	if err != nil {
+		return nil, err
+	}
+	return loadRunInfo(c.database, runID)
+}
+
+func (c *directTUIController) startDirectRun(ctx context.Context, branch, headSHA string) (string, error) {
+	return c.manager.HandleRunDirect(ctx, &ipc.RunDirectParams{
+		RepoID:    c.repo.ID,
+		Branch:    branch,
+		HeadSHA:   headSHA,
+		BaseSHA:   directBaseSHA(ctx, c.workDir, c.repo.DefaultBranch),
+		WorkDir:   c.workDir,
+		SkipSteps: c.skipSteps,
+		Intent:    c.intent,
+	})
+}
+
+func directPreflight(ctx context.Context, repo *db.Repo, workDir, branch string) error {
+	if repo.DefaultBranch != "" && branch == repo.DefaultBranch {
+		return fmt.Errorf("refusing to validate %q: it is the default branch", branch)
+	}
+	dirty, err := git.HasUncommittedChanges(ctx, workDir)
+	if err != nil {
+		return fmt.Errorf("inspect working tree: %w", err)
+	}
+	if dirty {
+		return fmt.Errorf("uncommitted changes in the working tree")
+	}
+	return nil
+}
+
+func loadRunInfo(d *db.DB, runID string) (*ipc.RunInfo, error) {
+	run, err := d.GetRun(runID)
+	if err != nil {
+		return nil, fmt.Errorf("get run: %w", err)
+	}
+	if run == nil {
+		return nil, fmt.Errorf("run not found: %s", runID)
+	}
+	steps, err := d.GetStepsByRun(runID)
+	if err != nil {
+		return nil, fmt.Errorf("get steps: %w", err)
+	}
+	return daemon.RunToInfo(d, run, steps), nil
 }
 
 func attachEntrypoint(rootDefault bool, runID string) string {

@@ -1,6 +1,6 @@
 ---
 name: no-mistakes
-description: Validate your code changes through the no-mistakes pipeline - automated code review, tests, lint, docs, push, PR, and CI - before they reach the configured push target. Use when the user asks to run no-mistakes, gate or ship or validate their changes, push safely, asks you to do a task and then validate it, or invokes /no-mistakes.
+description: Validate your code changes through the no-mistakes pipeline - automated code review, tests, lint, docs, push, PR, and CI before the configured push target, or direct current-worktree validation when a gate is not wanted. Use when the user asks to run no-mistakes, gate or ship or validate their changes, push safely, asks you to do a task and then validate it, or invokes /no-mistakes.
 user-invocable: true
 ---
 
@@ -8,8 +8,10 @@ user-invocable: true
 
 `no-mistakes` is a local gate that validates your code changes through a pipeline
 (intent, rebase, review, test, document, lint, push, PR, CI) before they reach
-the configured push target. You drive it through the `no-mistakes axi` command family, which prints
-machine-readable [TOON](https://toonformat.dev) to stdout and progress to stderr.
+the configured push target. `axi run --direct` is the current-worktree
+alternative for local validation without push/PR/CI. You drive both through the
+`no-mistakes axi` command family, which prints machine-readable
+[TOON](https://toonformat.dev) to stdout and progress to stderr.
 
 When the user invokes `/no-mistakes`, report the outcome at the end. If the user
 asks for something specific, translate that request into the matching `axi run`
@@ -32,35 +34,44 @@ task along with the command:
      commit only the changes that belong to the user's task.
   2. **Do the work.** Make the changes the task describes, then **commit them on
      a feature branch**. If the user is on the repository's default branch,
-     create a feature branch first - the gate validates committed history on a
-     non-default branch, so the work must land there before you run.
+     create a feature branch first - both gate and direct runs currently
+     validate committed history on a non-default branch.
   3. **Then validate**, passing the user's task as your `--intent`. The task
      text is exactly what the user set out to accomplish, in their own words, so
      it *is* the intent - pass it through, enriched with the decisions and
      tradeoffs you made while doing the work (see
      [Intent is required](#intent-is-required)).
 
+By default, `axi run` uses **gate mode**: use it for normal validation that
+should rebase, push, open or update a PR, and watch CI before the configured
+push target accepts the change. Add `--direct` only when the user explicitly
+wants current-worktree local validation or the repo is not initialized. Direct
+mode auto-registers the repo without creating a `no-mistakes` remote or bare
+gate, runs in the current worktree, trusts the current `.no-mistakes.yaml`,
+and skips `rebase`, `push`, `pr`, and `ci` by default.
+
 Everything below - preconditions, intent, the validate-and-decide loop - applies
-the same way once the work is committed on a feature branch.
+to both modes once the work is committed on a feature branch.
 
 ## Before you start
 
-- The work you want validated must be **committed** on a branch. The gate
-  validates committed history, not your uncommitted working tree.
+- The work you want validated must be **committed** on a clean branch. Both
+  modes currently validate committed history, not your uncommitted working tree.
 - You must be on a **feature branch**, not the repository's default branch.
-- The repository must already be initialized with `no-mistakes init`.
+- For gate mode, the repository must already be initialized with `no-mistakes init`.
 
 If any of these is not met, `axi run` returns an `error:` with the exact command
 to fix it - read it and act on it (commit your work, or create a branch). If the
-repository is not initialized, run `no-mistakes init` first; if the `no-mistakes`
-command itself is missing or misbehaving, `no-mistakes doctor` reports what is
+repository is not initialized, run `no-mistakes init` for gate mode or
+`no-mistakes axi run --direct --intent "..."` for direct current-worktree validation; if the
+`no-mistakes` command itself is missing or misbehaving, `no-mistakes doctor` reports what is
 wrong.
 Before starting, run `no-mistakes axi` (home view).
 If it shows an active run on your current branch, inspect it with `no-mistakes axi status`.
 If it is parked at a gate, drive it with `no-mistakes axi respond`.
 Reattach an in-flight run by re-running `no-mistakes axi run` when it still matches your current `HEAD`.
 Only `no-mistakes axi abort` it when you mean to discard that run before starting over; aborting is a between-runs action, never a way to take over or bypass a gate while a run is still going (see [Validate and decide](#validate-and-decide)).
-If it shows an active run on another branch, leave that run alone and start validation for your current branch with `no-mistakes axi run --intent "..."`.
+If it shows an active run on another branch, leave that run alone and start validation for your current branch with `no-mistakes axi run --intent "..."`, adding `--direct` only for direct current-worktree validation.
 
 ## Intent is required
 
@@ -88,6 +99,7 @@ Run the pipeline and decide on its findings as they come up:
    ```sh
    no-mistakes axi run --intent "<what the user set out to accomplish>"
    ```
+   Use `no-mistakes axi run --direct --intent "..."` only for direct current-worktree validation; it skips `rebase`, `push`, `pr`, and `ci` by default.
    `axi run` and every `axi respond` block synchronously - the review, test,
    and CI steps can each take **several minutes**, so a single call may not
    return for a while. That is normal; allow a long timeout and do not cancel
@@ -156,11 +168,11 @@ Run the pipeline and decide on its findings as they come up:
      (the PR link is in the `help` line). no-mistakes keeps monitoring the PR
      in the background until it is merged, closed, or its configured idle
      timeout elapses, so a human can watch it in the TUI.
-   - `passed` - the changes cleared the gate and the PR was merged or closed.
+   - `passed` - the gate run finished after the PR was merged or closed, or a direct run finished local validation.
    - `failed` or `cancelled` - they did not; read the output and address it.
      Fix whatever the output points at (a failing test, a lint error, a finding
      you skipped), commit the fix on the same feature branch, then drive the
-     pipeline again - `no-mistakes axi run --intent "..."` starts a fresh run,
+     pipeline again - `no-mistakes axi run --intent "..."` starts a fresh gate run (add `--direct` again for direct mode),
      or `no-mistakes rerun` re-runs the pipeline for the current branch. This
      is the right place to start over: a fresh run or `rerun` is a
      *between-runs* action, correct only after a terminal outcome like this -

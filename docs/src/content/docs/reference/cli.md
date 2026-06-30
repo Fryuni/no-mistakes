@@ -7,18 +7,23 @@ description: Complete reference for all no-mistakes commands and flags.
 
 Attach to the active pipeline run for the current branch when one exists. If none exists, bare `no-mistakes` can start the setup wizard to create a branch, commit changes, push through the gate, wait for the daemon to register the new run, and then attach. If the push succeeds but no run is registered, that wizard path now exits with an explicit error instead of silently falling through. By default this wizard path is interactive and only runs in a TTY session. In non-interactive contexts, bare `no-mistakes` falls back to showing the last 5 runs inline unless you pass `-y` or `--yes` to run the wizard and accept defaults automatically. When a TTY is available, `-y` keeps the wizard visible, shows a brief `waiting for run…` state after push, and auto-advances the default path; without a TTY it falls back to the headless path.
 
+Pass `--direct` to bypass the daemon/wizard path and start an interactive current-worktree run in the TUI. Direct mode auto-registers an uninitialized repo without creating a `no-mistakes` remote or bare gate, requires a clean committed non-default branch, and skips `rebase`, `push`, `pr`, and `ci` by default.
+
 ```sh
 no-mistakes
 no-mistakes --skip test,lint
+no-mistakes --direct --intent "local validation"
 ```
 
 | Flag | Type | Default | Description |
 |---|---|---|---|
 | `-y`, `--yes` | `bool` | `false` | Run setup wizard and accept defaults automatically |
 | `--skip` | `string` | (none) | Comma-separated pipeline steps to skip for a new run |
+| `--direct` | `bool` | `false` | Start a daemonless TUI run in the current worktree |
+| `--intent` | `string` | (none) | Goal for a new direct run |
 
 Unlike `no-mistakes attach`, bare `no-mistakes` only auto-attaches to an active run on the current branch.
-`--skip` only applies when bare `no-mistakes` starts a new pipeline run through the wizard; it does not skip a step on an already-active run.
+`--skip` only applies when bare `no-mistakes` starts a new pipeline run through the wizard or when `--direct` starts a daemonless current-worktree run; it does not skip a step on an already-active run.
 Valid step names are `intent`, `rebase`, `review`, `test`, `document`, `lint`, `push`, `pr`, and `ci`.
 
 ## no-mistakes init
@@ -78,6 +83,7 @@ An active run on another branch does not block starting validation for the curre
 no-mistakes axi run --intent "the user's goal"
 no-mistakes axi run --intent "the user's goal" --skip test,lint
 no-mistakes axi run --intent "the user's goal" --yes
+no-mistakes axi run --direct --intent "local validation"
 ```
 
 | Flag | Type | Default | Description |
@@ -85,7 +91,10 @@ no-mistakes axi run --intent "the user's goal" --yes
 | `--intent` | `string` | (none) | What the user set out to accomplish; required to start a new run |
 | `-y`, `--yes` | `bool` | `false` | Auto-resolve every gate until a decision point or outcome |
 | `--skip` | `string` | (none) | Comma-separated pipeline steps to skip |
+| `--direct` | `bool` | `false` | Run in the current worktree without a no-mistakes gate |
 
+By default, `axi run` uses gate mode: it requires an initialized gate, pushes through `no-mistakes`, then runs rebase, review, test, document, lint, push, PR, and CI.
+With `--direct`, it auto-registers an uninitialized repo without creating a gate remote, runs in the current worktree, trusts the current `.no-mistakes.yaml`, and skips `rebase`, `push`, `pr`, and `ci` by default.
 `--intent` is not a description of the diff.
 It is the user's goal or request, and no-mistakes uses it verbatim instead of transcript inference.
 Err on the side of completeness: include the goal, important decisions and tradeoffs, constraints or approaches ruled in or out, and explicit requests that might otherwise look surprising in the diff.

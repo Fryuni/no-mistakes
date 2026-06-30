@@ -90,6 +90,8 @@ no-mistakes
 
 If the current branch has an active run, this attaches directly. If not, the setup wizard can walk you through creating a branch, committing, and pushing through the gate, then attach if the daemon registers the new run. By default that path is interactive in a TTY. With `no-mistakes -y`, the wizard accepts defaults automatically, stays visible and auto-advances in a TTY, and falls back to the headless path without a TTY.
 
+For an interactive local run without the daemon/gate, use `no-mistakes --direct --intent "..."` on a clean committed feature branch. It opens the same TUI, runs in the current worktree, auto-registers an uninitialized repo if needed, and skips `rebase`, `push`, `pr`, and `ci` by default.
+
 The TUI shows each step's progress, streams agent output, and pauses for your approval when findings need attention. See [Using the TUI](/no-mistakes/guides/tui/) for keybindings and layout.
 
 ## Or let your agent run the gate
