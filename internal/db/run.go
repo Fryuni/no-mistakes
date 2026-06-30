@@ -7,6 +7,11 @@ import (
 	"github.com/kunchenguid/no-mistakes/internal/types"
 )
 
+const (
+	RunModeGate   = "gate"
+	RunModeDirect = "direct"
+)
+
 // Run represents a pipeline run.
 type Run struct {
 	ID      string
@@ -14,6 +19,7 @@ type Run struct {
 	Branch  string
 	HeadSHA string
 	BaseSHA string
+	Mode    string
 	Status  types.RunStatus
 	PRURL   *string
 	Error   *string
@@ -32,13 +38,13 @@ type Run struct {
 	UpdatedAt          int64
 }
 
-const runColumns = `id, repo_id, branch, head_sha, base_sha, status, pr_url, error, awaiting_agent_since, intent, intent_source, intent_session_id, intent_score, created_at, updated_at`
+const runColumns = `id, repo_id, branch, head_sha, base_sha, mode, status, pr_url, error, awaiting_agent_since, intent, intent_source, intent_session_id, intent_score, created_at, updated_at`
 
 func scanRun(row interface {
 	Scan(...any) error
 }, r *Run) error {
 	return row.Scan(
-		&r.ID, &r.RepoID, &r.Branch, &r.HeadSHA, &r.BaseSHA, &r.Status,
+		&r.ID, &r.RepoID, &r.Branch, &r.HeadSHA, &r.BaseSHA, &r.Mode, &r.Status,
 		&r.PRURL, &r.Error, &r.AwaitingAgentSince,
 		&r.Intent, &r.IntentSource, &r.IntentSessionID, &r.IntentScore,
 		&r.CreatedAt, &r.UpdatedAt,
@@ -46,21 +52,26 @@ func scanRun(row interface {
 }
 
 // InsertRun creates a new run record.
-func (d *DB) InsertRun(repoID, branch, headSHA, baseSHA string) (*Run, error) {
+func (d *DB) InsertRun(repoID, branch, headSHA, baseSHA string, modes ...string) (*Run, error) {
 	ts := now()
+	mode := RunModeGate
+	if len(modes) > 0 && modes[0] != "" {
+		mode = modes[0]
+	}
 	r := &Run{
 		ID:        newID(),
 		RepoID:    repoID,
 		Branch:    branch,
 		HeadSHA:   headSHA,
 		BaseSHA:   baseSHA,
+		Mode:      mode,
 		Status:    types.RunPending,
 		CreatedAt: ts,
 		UpdatedAt: ts,
 	}
 	_, err := d.sql.Exec(
-		`INSERT INTO runs (id, repo_id, branch, head_sha, base_sha, status, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
-		r.ID, r.RepoID, r.Branch, r.HeadSHA, r.BaseSHA, r.Status, r.CreatedAt, r.UpdatedAt,
+		`INSERT INTO runs (id, repo_id, branch, head_sha, base_sha, mode, status, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+		r.ID, r.RepoID, r.Branch, r.HeadSHA, r.BaseSHA, r.Mode, r.Status, r.CreatedAt, r.UpdatedAt,
 	)
 	if err != nil {
 		return nil, fmt.Errorf("insert run: %w", err)
@@ -105,15 +116,27 @@ func (d *DB) GetRunsByRepo(repoID string) ([]*Run, error) {
 // the current branch. When branch is empty, returns the most recently created
 // active run across any branch.
 func (d *DB) GetActiveRun(repoID, branch string) (*Run, error) {
+	return d.GetActiveRunByMode(repoID, branch, "")
+}
+
+func (d *DB) GetActiveRunByMode(repoID, branch, mode string) (*Run, error) {
 	r := &Run{}
 	var err error
-	if branch == "" {
+	if branch == "" && mode == "" {
 		err = scanRun(d.sql.QueryRow(
 			`SELECT `+runColumns+` FROM runs WHERE repo_id = ? AND status IN ('pending', 'running') ORDER BY created_at DESC, id DESC LIMIT 1`, repoID,
 		), r)
-	} else {
+	} else if branch == "" {
+		err = scanRun(d.sql.QueryRow(
+			`SELECT `+runColumns+` FROM runs WHERE repo_id = ? AND mode = ? AND status IN ('pending', 'running') ORDER BY created_at DESC, id DESC LIMIT 1`, repoID, mode,
+		), r)
+	} else if mode == "" {
 		err = scanRun(d.sql.QueryRow(
 			`SELECT `+runColumns+` FROM runs WHERE repo_id = ? AND branch = ? AND status IN ('pending', 'running') ORDER BY created_at DESC, id DESC LIMIT 1`, repoID, branch,
+		), r)
+	} else {
+		err = scanRun(d.sql.QueryRow(
+			`SELECT `+runColumns+` FROM runs WHERE repo_id = ? AND branch = ? AND mode = ? AND status IN ('pending', 'running') ORDER BY created_at DESC, id DESC LIMIT 1`, repoID, branch, mode,
 		), r)
 	}
 	if err == sql.ErrNoRows {

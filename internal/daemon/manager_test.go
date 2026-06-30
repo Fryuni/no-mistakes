@@ -7,6 +7,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/kunchenguid/no-mistakes/internal/db"
 	"github.com/kunchenguid/no-mistakes/internal/ipc"
 	"github.com/kunchenguid/no-mistakes/internal/pipeline"
 	"github.com/kunchenguid/no-mistakes/internal/telemetry"
@@ -500,5 +501,89 @@ func TestRunDirectUsesCurrentWorktreeWithoutGateArtifacts(t *testing.T) {
 	}
 	if _, err := os.Stat(p.RepoDir(repo.ID)); !os.IsNotExist(err) {
 		t.Fatalf("direct run gate repo path exists or stat failed with non-ENOENT: %v", err)
+	}
+}
+
+func TestRunDirectDoesNotCancelActiveGateRun(t *testing.T) {
+	started := make(chan string, 2)
+	p, d := startTestDaemonWithSteps(t, func() []pipeline.Step {
+		return []pipeline.Step{&notifyBlockStep{name: types.StepReview, started: started}}
+	})
+
+	repo, gateHeadSHA := setupTestGitRepo(t, p, d, "direct-keeps-gate-repo")
+	workDir := repo.WorkingPath
+	branch := "feature/direct"
+	gitCmd(t, workDir, "checkout", "-b", branch)
+	if err := os.WriteFile(filepath.Join(workDir, "direct.txt"), []byte("direct\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	gitCmd(t, workDir, "add", "direct.txt")
+	gitCmd(t, workDir, "commit", "-m", "direct change")
+	directHeadSHA := gitOutput(t, workDir, "rev-parse", "HEAD")
+
+	client, err := ipc.Dial(p.Socket())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer client.Close()
+
+	var gateResult ipc.PushReceivedResult
+	if err := client.Call(ipc.MethodPushReceived, &ipc.PushReceivedParams{
+		Gate: p.RepoDir(repo.ID),
+		Ref:  "refs/heads/" + branch,
+		Old:  "0000000000000000000000000000000000000000",
+		New:  gateHeadSHA,
+	}, &gateResult); err != nil {
+		t.Fatal(err)
+	}
+	waitForStartedBranch(t, started, branch)
+
+	var directResult ipc.RunDirectResult
+	if err := client.Call(ipc.MethodRunDirect, &ipc.RunDirectParams{
+		RepoID:  repo.ID,
+		Branch:  branch,
+		HeadSHA: directHeadSHA,
+		BaseSHA: gateHeadSHA,
+		WorkDir: workDir,
+	}, &directResult); err != nil {
+		t.Fatal(err)
+	}
+	waitForStartedBranch(t, started, branch)
+
+	gateRun, err := d.GetRun(gateResult.RunID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if gateRun.Status != types.RunRunning {
+		t.Fatalf("gate run status = %s, want running", gateRun.Status)
+	}
+	if gateRun.Mode != db.RunModeGate {
+		t.Fatalf("gate run mode = %q, want %q", gateRun.Mode, db.RunModeGate)
+	}
+	directRun, err := d.GetRun(directResult.RunID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if directRun.Status != types.RunRunning {
+		t.Fatalf("direct run status = %s, want running", directRun.Status)
+	}
+	if directRun.Mode != db.RunModeDirect {
+		t.Fatalf("direct run mode = %q, want %q", directRun.Mode, db.RunModeDirect)
+	}
+
+	var activeGate ipc.GetActiveRunResult
+	if err := client.Call(ipc.MethodGetActiveRun, &ipc.GetActiveRunParams{RepoID: repo.ID, Branch: branch, Mode: db.RunModeGate}, &activeGate); err != nil {
+		t.Fatal(err)
+	}
+	if activeGate.Run == nil || activeGate.Run.ID != gateResult.RunID {
+		t.Fatalf("active gate run = %v, want %s", activeGate.Run, gateResult.RunID)
+	}
+
+	var activeDirect ipc.GetActiveRunResult
+	if err := client.Call(ipc.MethodGetActiveRun, &ipc.GetActiveRunParams{RepoID: repo.ID, Branch: branch, Mode: db.RunModeDirect}, &activeDirect); err != nil {
+		t.Fatal(err)
+	}
+	if activeDirect.Run == nil || activeDirect.Run.ID != directResult.RunID {
+		t.Fatalf("active direct run = %v, want %s", activeDirect.Run, directResult.RunID)
 	}
 }

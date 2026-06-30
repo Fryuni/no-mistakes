@@ -16,6 +16,7 @@ CREATE TABLE IF NOT EXISTS runs (
     branch               TEXT NOT NULL,
     head_sha             TEXT NOT NULL,
     base_sha             TEXT NOT NULL,
+    mode                 TEXT NOT NULL DEFAULT 'gate',
     status               TEXT NOT NULL DEFAULT 'pending',
     pr_url               TEXT,
     error                TEXT,
@@ -76,4 +77,5 @@ var migrationStatements = []string{
 	`ALTER TABLE runs ADD COLUMN intent_session_id TEXT`,
 	`ALTER TABLE runs ADD COLUMN intent_score REAL`,
 	`ALTER TABLE runs ADD COLUMN awaiting_agent_since INTEGER`,
+	`ALTER TABLE runs ADD COLUMN mode TEXT NOT NULL DEFAULT 'gate'`,
 }

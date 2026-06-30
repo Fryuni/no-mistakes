@@ -272,12 +272,14 @@ func (m *RunManager) HandleRunDirect(ctx context.Context, params *ipc.RunDirectP
 	}, params.SkipSteps...)
 
 	return m.startRunWithOptions(ctx, repo, params.Branch, params.HeadSHA, params.BaseSHA, "direct", skipSteps, params.Intent, startRunOptions{
+		mode:         db.RunModeDirect,
 		workDir:      params.WorkDir,
 		executorRepo: &directRepo,
 	})
 }
 
 type startRunOptions struct {
+	mode                   string
 	workDir                string
 	createDetachedWorktree bool
 	copyLocalUserIdentity  bool
@@ -299,6 +301,10 @@ func (m *RunManager) startRun(ctx context.Context, repo *db.Repo, branch, headSH
 }
 
 func (m *RunManager) startRunWithOptions(ctx context.Context, repo *db.Repo, branch, headSHA, baseSHA, trigger string, skipSteps []types.StepName, intent string, opts startRunOptions) (string, error) {
+	mode := opts.mode
+	if mode == "" {
+		mode = db.RunModeGate
+	}
 	branchRole := telemetryBranchRole(branch, repo.DefaultBranch)
 	trackStartFailure := func(stage string) {
 		telemetry.Track("run", telemetry.Fields{
@@ -322,11 +328,11 @@ func (m *RunManager) startRunWithOptions(ctx context.Context, repo *db.Repo, bra
 	branchMu.Lock()
 	defer branchMu.Unlock()
 
-	// Cancel any active run for this repo+branch.
-	m.cancelActiveRuns(repo.ID, branch)
+	// Cancel any active run for this repo+branch+mode.
+	m.cancelActiveRuns(repo.ID, branch, mode)
 
 	// Create run record.
-	run, err := m.db.InsertRun(repo.ID, branch, headSHA, baseSHA)
+	run, err := m.db.InsertRun(repo.ID, branch, headSHA, baseSHA, mode)
 	if err != nil {
 		trackStartFailure("create_run")
 		return "", fmt.Errorf("create run: %w", err)
@@ -670,7 +676,7 @@ func (m *RunManager) HandleCancel(runID string) error {
 // concurrent pushes to upstream.
 // The cancellation cause is propagated to the executor via context.Cause,
 // which uses it as the run's error message in the DB.
-func (m *RunManager) cancelActiveRuns(repoID, branch string) {
+func (m *RunManager) cancelActiveRuns(repoID, branch, mode string) {
 	runs, err := m.db.GetRunsByRepo(repoID)
 	if err != nil {
 		slog.Error("failed to query active runs for cancellation", "repo", repoID, "branch", branch, "error", err)
@@ -679,7 +685,7 @@ func (m *RunManager) cancelActiveRuns(repoID, branch string) {
 
 	var toWait []chan struct{}
 	for _, run := range runs {
-		if run.Branch != branch {
+		if run.Branch != branch || run.Mode != mode {
 			continue
 		}
 		if run.Status != types.RunPending && run.Status != types.RunRunning {

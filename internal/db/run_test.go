@@ -31,6 +31,26 @@ func TestRunInsertAndGet(t *testing.T) {
 	if got.HeadSHA != "abc123" {
 		t.Errorf("head sha = %q, want %q", got.HeadSHA, "abc123")
 	}
+	if got.Mode != RunModeGate {
+		t.Errorf("mode = %q, want %q", got.Mode, RunModeGate)
+	}
+}
+
+func TestRunInsertDirectMode(t *testing.T) {
+	d := openTestDB(t)
+	repo, _ := d.InsertRepo("/home/user/direct", "git@github.com:user/direct.git", "main")
+
+	run, err := d.InsertRun(repo.ID, "feature", "abc123", "def456", RunModeDirect)
+	if err != nil {
+		t.Fatalf("insert run: %v", err)
+	}
+	got, err := d.GetRun(run.ID)
+	if err != nil {
+		t.Fatalf("get run: %v", err)
+	}
+	if got.Mode != RunModeDirect {
+		t.Fatalf("mode = %q, want %q", got.Mode, RunModeDirect)
+	}
 }
 
 func TestRunAwaitingAgentSetAndClear(t *testing.T) {
@@ -204,6 +224,30 @@ func TestActiveRunStrictBranchMatch(t *testing.T) {
 	}
 	if active != nil {
 		t.Fatalf("expected nil with no matching branch, got run %q on %q", active.ID, active.Branch)
+	}
+}
+
+func TestActiveRunByMode(t *testing.T) {
+	d := openTestDB(t)
+	repo, _ := d.InsertRepo("/home/user/modes", "git@github.com:user/modes.git", "main")
+
+	gateRun, _ := d.InsertRun(repo.ID, "feature", "gate-head", "000", RunModeGate)
+	directRun, _ := d.InsertRun(repo.ID, "feature", "direct-head", "000", RunModeDirect)
+
+	active, err := d.GetActiveRunByMode(repo.ID, "feature", RunModeGate)
+	if err != nil {
+		t.Fatalf("get gate active run: %v", err)
+	}
+	if active == nil || active.ID != gateRun.ID {
+		t.Fatalf("gate active run = %v, want %s", active, gateRun.ID)
+	}
+
+	active, err = d.GetActiveRunByMode(repo.ID, "feature", RunModeDirect)
+	if err != nil {
+		t.Fatalf("get direct active run: %v", err)
+	}
+	if active == nil || active.ID != directRun.ID {
+		t.Fatalf("direct active run = %v, want %s", active, directRun.ID)
 	}
 }
 

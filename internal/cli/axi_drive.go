@@ -13,6 +13,7 @@ import (
 
 	"github.com/kunchenguid/no-mistakes/internal/cimonitor"
 	"github.com/kunchenguid/no-mistakes/internal/daemon"
+	"github.com/kunchenguid/no-mistakes/internal/db"
 	"github.com/kunchenguid/no-mistakes/internal/gate"
 	"github.com/kunchenguid/no-mistakes/internal/git"
 	"github.com/kunchenguid/no-mistakes/internal/ipc"
@@ -132,7 +133,7 @@ func runAxiRun(cmd *cobra.Command, autoYes bool, skipSteps []types.StepName, int
 		return emitError(cmd, 1, fmt.Sprintf("get current HEAD: %v", err))
 	}
 
-	runID := activeRunID(env, branch, headSHA)
+	runID := activeRunID(env, branch, headSHA, direct)
 	if runID == "" {
 		// Intent is mandatory when starting a run: the agent driving this knows
 		// the change's intent, so we take it directly instead of inferring it
@@ -178,9 +179,9 @@ func triggerAxiRun(ctx context.Context, env *axiEnv, branch, headSHA string, ski
 }
 
 // activeRunID returns the ID of a non-terminal run for branch and head, or "" if none.
-func activeRunID(env *axiEnv, branch, headSHA string) string {
+func activeRunID(env *axiEnv, branch, headSHA string, direct bool) string {
 	var active ipc.GetActiveRunResult
-	if err := env.client.Call(ipc.MethodGetActiveRun, activeRunLookupParams(env.repo.ID, branch), &active); err != nil {
+	if err := env.client.Call(ipc.MethodGetActiveRun, activeRunLookupParams(env.repo.ID, branch, direct), &active); err != nil {
 		return ""
 	}
 	return activeRunIDForHead(&active, headSHA)
@@ -241,7 +242,7 @@ func triggerRun(ctx context.Context, env *axiEnv, branch, headSHA string, skipSt
 	}
 	pushErr := git.PushWithOptions(ctx, ".", gate.RemoteName, "refs/heads/"+branch, "", false, pushOptions)
 
-	if run, _ := waitForActiveRunForHead(ctx, env.client, env.repo.ID, branch, headSHA, triggerWaitTimeout); run != nil {
+	if run, _ := waitForActiveRunForHead(ctx, env.client, env.repo.ID, branch, headSHA, false, triggerWaitTimeout); run != nil {
 		return run.ID, nil
 	}
 	if !shouldRerunAfterNoActiveRun(pushErr) {
@@ -298,7 +299,7 @@ func directBaseSHA(ctx context.Context, workDir, defaultBranch string) string {
 	return git.EmptyTreeSHA
 }
 
-func waitForActiveRunForHead(ctx context.Context, client *ipc.Client, repoID, branch, headSHA string, timeout time.Duration) (*ipc.RunInfo, error) {
+func waitForActiveRunForHead(ctx context.Context, client *ipc.Client, repoID, branch, headSHA string, direct bool, timeout time.Duration) (*ipc.RunInfo, error) {
 	deadline := time.NewTimer(timeout)
 	defer deadline.Stop()
 
@@ -310,7 +311,7 @@ func waitForActiveRunForHead(ctx context.Context, client *ipc.Client, repoID, br
 			return nil, err
 		}
 		var result ipc.GetActiveRunResult
-		if err := client.Call(ipc.MethodGetActiveRun, &ipc.GetActiveRunParams{RepoID: repoID, Branch: branch}, &result); err != nil {
+		if err := client.Call(ipc.MethodGetActiveRun, activeRunLookupParams(repoID, branch, direct), &result); err != nil {
 			return nil, err
 		}
 		if run := activeRunInfoForHead(result.Run, headSHA); run != nil {
@@ -330,8 +331,12 @@ func shouldRerunAfterNoActiveRun(pushErr error) bool {
 	return pushErr == nil
 }
 
-func activeRunLookupParams(repoID, branch string) *ipc.GetActiveRunParams {
-	return &ipc.GetActiveRunParams{RepoID: repoID, Branch: branch}
+func activeRunLookupParams(repoID, branch string, direct bool) *ipc.GetActiveRunParams {
+	mode := db.RunModeGate
+	if direct {
+		mode = db.RunModeDirect
+	}
+	return &ipc.GetActiveRunParams{RepoID: repoID, Branch: branch, Mode: mode}
 }
 
 func rerunParams(repoID, branch string, skipSteps []types.StepName, intent string) *ipc.RerunParams {
@@ -674,7 +679,7 @@ func runAxiRespond(cmd *cobra.Command, ra respondArgs) error {
 	}
 
 	var active ipc.GetActiveRunResult
-	if err := env.client.Call(ipc.MethodGetActiveRun, activeRunLookupParams(env.repo.ID, branch), &active); err != nil {
+	if err := env.client.Call(ipc.MethodGetActiveRun, activeRunLookupParams(env.repo.ID, branch, false), &active); err != nil {
 		return emitError(cmd, 1, fmt.Sprintf("get active run: %v", err))
 	}
 	if active.Run == nil {
@@ -796,7 +801,7 @@ func runAxiAbort(cmd *cobra.Command, runID string) error {
 	}
 
 	var active ipc.GetActiveRunResult
-	if err := env.client.Call(ipc.MethodGetActiveRun, activeRunLookupParams(env.repo.ID, branch), &active); err != nil {
+	if err := env.client.Call(ipc.MethodGetActiveRun, activeRunLookupParams(env.repo.ID, branch, false), &active); err != nil {
 		return emitError(cmd, 1, fmt.Sprintf("get active run: %v", err))
 	}
 

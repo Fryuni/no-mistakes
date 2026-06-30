@@ -285,13 +285,21 @@ func TestTriggerRunDoesNotRerunAfterFailedPush(t *testing.T) {
 	}
 }
 
-func TestActiveRunLookupParamsIncludeBranch(t *testing.T) {
-	params := activeRunLookupParams("repo-1", "feature/x")
+func TestActiveRunLookupParamsIncludeBranchAndMode(t *testing.T) {
+	params := activeRunLookupParams("repo-1", "feature/x", false)
 	if params.RepoID != "repo-1" {
 		t.Fatalf("RepoID = %q, want repo-1", params.RepoID)
 	}
 	if params.Branch != "feature/x" {
 		t.Fatalf("Branch = %q, want feature/x", params.Branch)
+	}
+	if params.Mode != db.RunModeGate {
+		t.Fatalf("Mode = %q, want %q", params.Mode, db.RunModeGate)
+	}
+
+	params = activeRunLookupParams("repo-1", "feature/x", true)
+	if params.Mode != db.RunModeDirect {
+		t.Fatalf("direct Mode = %q, want %q", params.Mode, db.RunModeDirect)
 	}
 }
 

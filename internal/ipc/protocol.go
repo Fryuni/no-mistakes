@@ -97,6 +97,7 @@ type GetRunsParams struct {
 type GetActiveRunParams struct {
 	RepoID string `json:"repo_id"`
 	Branch string `json:"branch,omitempty"`
+	Mode   string `json:"mode,omitempty"`
 }
 
 // RerunParams requests a new run for the latest gate head on a branch.
@@ -201,6 +202,7 @@ type RunInfo struct {
 	Branch  string          `json:"branch"`
 	HeadSHA string          `json:"head_sha"`
 	BaseSHA string          `json:"base_sha"`
+	Mode    string          `json:"mode"`
 	Status  types.RunStatus `json:"status"`
 	PRURL   *string         `json:"pr_url,omitempty"`
 	Error   *string         `json:"error,omitempty"`

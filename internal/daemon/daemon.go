@@ -382,7 +382,7 @@ func registerHandlers(srv *ipc.Server, mgr *RunManager, d *db.DB, shutdown func(
 		if err := json.Unmarshal(params, &p); err != nil {
 			return nil, fmt.Errorf("invalid params: %w", err)
 		}
-		run, err := d.GetActiveRun(p.RepoID, p.Branch)
+		run, err := d.GetActiveRunByMode(p.RepoID, p.Branch, p.Mode)
 		if err != nil {
 			return nil, fmt.Errorf("get active run: %w", err)
 		}
@@ -489,6 +489,7 @@ func RunToInfo(d *db.DB, r *db.Run, steps []*db.StepResult) *ipc.RunInfo {
 		Branch:             r.Branch,
 		HeadSHA:            r.HeadSHA,
 		BaseSHA:            r.BaseSHA,
+		Mode:               r.Mode,
 		Status:             r.Status,
 		PRURL:              r.PRURL,
 		Error:              r.Error,
