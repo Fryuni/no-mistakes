@@ -59,15 +59,24 @@ func newAxiRunCmd() *cobra.Command {
 	var autoYes bool
 	var skipValue string
 	var intent string
+	var direct bool
 
 	cmd := &cobra.Command{
 		Use:   "run",
 		Short: "Validate your code changes, blocking until a decision point or the outcome",
-		Long: "Triggers a pipeline run for the current branch and drives it. Without\n" +
-			"--yes it blocks until the first approval gate, CI-ready point, or final outcome and\n" +
-			"prints it. With --yes it auto-resolves every gate (fixing actionable\n" +
-			"findings - including ask-user findings, with no escalation - then\n" +
-			"accepting the result) until a decision point or outcome.\n\n" +
+		Long: "Triggers a pipeline run for the current branch and drives it. By default\n" +
+			"this uses gate mode: no-mistakes rebases, reviews, tests, documents,\n" +
+			"lints, pushes, opens/updates a PR, and watches CI before the configured\n" +
+			"push target accepts the change. Add --direct to run in the current\n" +
+			"worktree instead: it auto-registers an uninitialized repo without setting\n" +
+			"up a gate remote, trusts the current .no-mistakes.yaml, and skips rebase,\n" +
+			"push, PR, and CI by default. Both modes still require a clean committed\n" +
+			"non-default branch.\n\n" +
+			"Without --yes it blocks until the first approval gate, CI-ready point, or\n" +
+			"final outcome and prints it. With --yes it auto-resolves every gate\n" +
+			"(fixing actionable findings - including ask-user findings, with no\n" +
+			"escalation - then accepting the result) until a decision point or\n" +
+			"outcome.\n\n" +
 			"--intent is required when starting a new run: pass what the user set out\n" +
 			"to accomplish (the goal behind the change, not a description of the diff)\n" +
 			"so no-mistakes uses it directly instead of inferring it from transcripts.",
@@ -77,6 +86,7 @@ func newAxiRunCmd() *cobra.Command {
 		RunE: func(cmd *cobra.Command, args []string) error {
 			return trackAxiSurface("axi-run", "/axi/run", telemetry.Fields{
 				"auto_yes":   autoYes,
+				"direct":     direct,
 				"has_intent": strings.TrimSpace(intent) != "",
 				"has_skip":   strings.TrimSpace(skipValue) != "",
 			}, func() error {
@@ -85,21 +95,26 @@ func newAxiRunCmd() *cobra.Command {
 					return emitError(cmd, 2, err.Error(),
 						"Valid steps: intent, rebase, review, test, document, lint, push, pr, ci")
 				}
-				return runAxiRun(cmd, autoYes, skipSteps, intent)
+				return runAxiRun(cmd, autoYes, skipSteps, intent, direct)
 			})
 		},
 	}
 	cmd.Flags().BoolVarP(&autoYes, "yes", "y", false, "auto-resolve every gate (fix findings, then accept) until a decision point or outcome")
+	cmd.Flags().BoolVar(&direct, "direct", false, "run in the current worktree without a no-mistakes gate")
 	cmd.Flags().StringVar(&skipValue, "skip", "", "comma-separated pipeline steps to skip")
 	cmd.Flags().StringVar(&intent, "intent", "", "what the user set out to accomplish (not a description of the diff); used instead of inferring from transcripts (required to start a run)")
 	return cmd
 }
 
-func runAxiRun(cmd *cobra.Command, autoYes bool, skipSteps []types.StepName, intent string) error {
+func runAxiRun(cmd *cobra.Command, autoYes bool, skipSteps []types.StepName, intent string, direct bool) error {
 	ctx := cmd.Context()
-	env, err := openAxiEnv(true)
+	env, err := openAxiRunEnv(ctx, direct)
 	if err != nil {
-		return emitError(cmd, 1, err.Error(), repoInitHelp(err)...)
+		help := repoInitHelp(err)
+		if direct {
+			help = nil
+		}
+		return emitError(cmd, 1, err.Error(), help...)
 	}
 	defer env.close()
 
@@ -135,7 +150,7 @@ func runAxiRun(cmd *cobra.Command, autoYes bool, skipSteps []types.StepName, int
 			return guard(cmd)
 		}
 		var err error
-		runID, err = triggerRun(ctx, env, branch, headSHA, skipSteps, intent)
+		runID, err = triggerAxiRun(ctx, env, branch, headSHA, skipSteps, intent, direct)
 		if err != nil {
 			return emitError(cmd, 1, err.Error())
 		}
@@ -146,6 +161,20 @@ func runAxiRun(cmd *cobra.Command, autoYes bool, skipSteps []types.StepName, int
 		return emitError(cmd, 1, fmt.Sprintf("drive run: %v", err))
 	}
 	return renderDriveResult(cmd, run, ciReady)
+}
+
+func openAxiRunEnv(ctx context.Context, direct bool) (*axiEnv, error) {
+	if direct {
+		return openAxiDirectEnv(ctx, true)
+	}
+	return openAxiEnv(true)
+}
+
+func triggerAxiRun(ctx context.Context, env *axiEnv, branch, headSHA string, skipSteps []types.StepName, intent string, direct bool) (string, error) {
+	if direct {
+		return triggerDirectRun(ctx, env, branch, headSHA, skipSteps, intent)
+	}
+	return triggerRun(ctx, env, branch, headSHA, skipSteps, intent)
 }
 
 // activeRunID returns the ID of a non-terminal run for branch and head, or "" if none.
@@ -226,6 +255,47 @@ func triggerRun(ctx context.Context, env *axiEnv, branch, headSHA string, skipSt
 		return "", fmt.Errorf("no run started for %q: %v", branch, err)
 	}
 	return rr.RunID, nil
+}
+
+func triggerDirectRun(ctx context.Context, env *axiEnv, branch, headSHA string, skipSteps []types.StepName, intent string) (string, error) {
+	params := &ipc.RunDirectParams{
+		RepoID:    env.repo.ID,
+		Branch:    branch,
+		HeadSHA:   headSHA,
+		BaseSHA:   directBaseSHA(ctx, env.repo.WorkingPath, env.repo.DefaultBranch),
+		WorkDir:   env.repo.WorkingPath,
+		SkipSteps: directSkipSteps(skipSteps),
+		Intent:    intent,
+	}
+	var result ipc.RunDirectResult
+	if err := env.client.Call(ipc.MethodRunDirect, params, &result); err != nil {
+		return "", fmt.Errorf("start direct run for %q: %w", branch, err)
+	}
+	return result.RunID, nil
+}
+
+func directSkipSteps(skipSteps []types.StepName) []types.StepName {
+	steps := make([]types.StepName, 0, len(skipSteps)+4)
+	steps = append(steps, types.StepRebase, types.StepPush, types.StepPR, types.StepCI)
+	steps = append(steps, skipSteps...)
+	return dedupeSteps(steps)
+}
+
+func directBaseSHA(ctx context.Context, workDir, defaultBranch string) string {
+	defaultBranch = strings.TrimSpace(defaultBranch)
+	if defaultBranch != "" {
+		_ = git.FetchRemoteBranch(ctx, workDir, "origin", defaultBranch)
+		if base, err := git.Run(ctx, workDir, "merge-base", "HEAD", "origin/"+defaultBranch); err == nil && strings.TrimSpace(base) != "" {
+			return base
+		}
+		if base, err := git.Run(ctx, workDir, "merge-base", "HEAD", defaultBranch); err == nil && strings.TrimSpace(base) != "" {
+			return base
+		}
+	}
+	if base, err := git.Run(ctx, workDir, "rev-parse", "HEAD^"); err == nil && strings.TrimSpace(base) != "" {
+		return base
+	}
+	return git.EmptyTreeSHA
 }
 
 func waitForActiveRunForHead(ctx context.Context, client *ipc.Client, repoID, branch, headSHA string, timeout time.Duration) (*ipc.RunInfo, error) {

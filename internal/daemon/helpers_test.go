@@ -144,6 +144,21 @@ func (s *mockPanicStep) Execute(_ *pipeline.StepContext) (*pipeline.StepOutcome,
 	panic("boom")
 }
 
+type mockWorkDirStep struct {
+	name    types.StepName
+	workDir chan string
+	execCnt atomic.Int32
+}
+
+func (s *mockWorkDirStep) Name() types.StepName { return s.name }
+func (s *mockWorkDirStep) Execute(sctx *pipeline.StepContext) (*pipeline.StepOutcome, error) {
+	s.execCnt.Add(1)
+	if s.workDir != nil {
+		s.workDir <- sctx.WorkDir
+	}
+	return &pipeline.StepOutcome{}, nil
+}
+
 // startTestDaemonWithSteps starts a daemon with a custom step factory.
 func startTestDaemonWithSteps(t *testing.T, sf StepFactory) (*paths.Paths, *db.DB) {
 	t.Helper()
@@ -244,6 +259,42 @@ func setupTestGitRepo(t *testing.T, p *paths.Paths, d *db.DB, repoID string) (*d
 	_ = ctx
 
 	return repo, headSHA
+}
+
+// setupTestDirectGitRepo creates a git repo with one committed feature-branch
+// change and registers it in the DB without creating a no-mistakes gate repo.
+// Returns the repo record, worktree path, branch name, base SHA, and head SHA.
+func setupTestDirectGitRepo(t *testing.T, _ *paths.Paths, d *db.DB, repoID string) (*db.Repo, string, string, string, string) {
+	t.Helper()
+
+	workDir := filepath.Join(t.TempDir(), "work")
+	if err := os.MkdirAll(workDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	gitCmd(t, workDir, "init")
+	gitCmd(t, workDir, "config", "user.email", "test@test.com")
+	gitCmd(t, workDir, "config", "user.name", "Test")
+	if err := os.WriteFile(filepath.Join(workDir, "test.txt"), []byte("base\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	gitCmd(t, workDir, "add", ".")
+	gitCmd(t, workDir, "commit", "-m", "initial")
+	baseSHA := gitOutput(t, workDir, "rev-parse", "HEAD")
+
+	const branch = "feature/direct"
+	gitCmd(t, workDir, "checkout", "-b", branch)
+	if err := os.WriteFile(filepath.Join(workDir, "test.txt"), []byte("base\nfeature\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	gitCmd(t, workDir, "commit", "-am", "feature change")
+	headSHA := gitOutput(t, workDir, "rev-parse", "HEAD")
+
+	repo, err := d.InsertRepoWithID(repoID, workDir, "https://github.com/test/repo", "main")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	return repo, workDir, branch, baseSHA, headSHA
 }
 
 func gitCmd(t *testing.T, dir string, args ...string) {

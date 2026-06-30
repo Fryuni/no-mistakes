@@ -108,13 +108,16 @@ A PR that is merely behind but still clean needs nothing either, since the platf
 The one exception is when that monitor is no longer running - the PR was closed, the run was aborted or superseded, it idle-timed-out, or its auto-fix attempts were exhausted - in which case the agent recovers with `no-mistakes rerun`, which cancels the stale monitor and re-runs the full pipeline including a deterministic rebase step.
 The agent must not use `no-mistakes axi run` to refresh a still-active PR: after `checks-passed` it reattaches to the running monitor with HEAD unchanged and returns the monitor output without rebasing.
 
-In task-first mode, if the repo is on the default branch, the skill tells the agent to create a feature branch before committing because the gate validates committed history on a non-default branch.
+In task-first mode, if the repo is on the default branch, the skill tells the agent to create a feature branch before committing because both gate and direct runs currently validate committed history on a non-default branch.
 The agent should inspect `git status` before changing or committing anything, preserve unrelated pre-existing uncommitted changes, and commit only the changes that belong to the user's task.
+Use default gate mode for normal validation that should rebase, push, open or update a PR, and watch CI.
+Use `no-mistakes axi run --direct --intent "..."` only for current-worktree local validation or an uninitialized repo: it auto-registers the repo without creating a `no-mistakes` remote or bare gate, trusts the current `.no-mistakes.yaml`, and skips `rebase`, `push`, `pr`, and `ci` by default.
 
 Agents can also call `no-mistakes axi` directly:
 
 ```sh
 no-mistakes axi run --intent "the user's goal"
+no-mistakes axi run --direct --intent "the user's goal"
 no-mistakes axi status
 no-mistakes axi respond --action approve
 no-mistakes axi logs --step review --full
@@ -126,12 +129,12 @@ Before starting validation, agents should run the `no-mistakes axi` home view.
 If it shows `active_run`, inspect that current-branch run with `no-mistakes axi status`.
 If it is parked at a gate, drive it with `no-mistakes axi respond`.
 Reattach an in-flight run by re-running `no-mistakes axi run` when it still matches your current `HEAD`.
-If it shows `other_branch_active_run`, they should leave that run alone and start validation for the current branch with `no-mistakes axi run --intent "..."`.
+If it shows `other_branch_active_run`, they should leave that run alone and start validation for the current branch with `no-mistakes axi run --intent "..."`, adding `--direct` only for direct current-worktree validation.
 Use `no-mistakes axi abort --run <id>` only when you need to cancel a specific active run by id from outside its worktree.
 
 When an agent starts a new run, `--intent` is required and should describe what the user wanted to accomplish, not what files changed.
 Agents should prefer a few complete sentences over a terse summary, capturing user decisions, tradeoffs, constraints, ruled-out approaches, and explicit requests that would not be obvious from the diff alone.
-If the repo is on the default branch or has uncommitted changes, direct `axi run` returns a structured error with the command the agent should run instead of silently creating a branch or commit.
+If the repo is on the default branch or has uncommitted changes, a new `axi run` returns a structured error with the command the agent should run instead of silently creating a branch or commit.
 Approval gates are exposed as `gate:` objects with finding IDs, severities, files, actions, descriptions, and help commands for `no-mistakes axi respond`.
 While a non-terminal run is parked at an `awaiting_approval` or `fix_review` gate, the run object also includes `awaiting_agent: parked <duration>`.
 Use that field in `axi status` output to tell in one read that the run is waiting for the driving agent to send `axi respond`, not actively running, fixing, or watching CI.

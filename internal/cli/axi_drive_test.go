@@ -2,13 +2,21 @@ package cli
 
 import (
 	"bytes"
+	"context"
+	"errors"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/spf13/cobra"
 
 	"github.com/kunchenguid/no-mistakes/internal/cimonitor"
+	"github.com/kunchenguid/no-mistakes/internal/db"
+	"github.com/kunchenguid/no-mistakes/internal/gate"
 	"github.com/kunchenguid/no-mistakes/internal/ipc"
+	"github.com/kunchenguid/no-mistakes/internal/paths"
 	"github.com/kunchenguid/no-mistakes/internal/types"
 )
 
@@ -21,6 +29,70 @@ func ciRunView(ciStatus types.StepStatus) runView {
 			{Name: string(types.StepPR), Status: string(types.StepStatusCompleted)},
 			{Name: string(types.StepCI), Status: string(ciStatus)},
 		},
+	}
+}
+
+func TestAxiRunDirectUninitializedRepoAutoRegistersWithoutGate(t *testing.T) {
+	repoDir := setupTestRepo(t)
+	run(t, repoDir, "git", "checkout", "-b", "feature/direct")
+
+	rawRoot, err := filepath.EvalSymlinks(repoDir)
+	if err != nil {
+		rawRoot = repoDir
+	}
+	chdir(t, rawRoot)
+
+	nmHome := os.Getenv("NM_HOME")
+	p := paths.WithRoot(nmHome)
+	if err := p.EnsureDirs(); err != nil {
+		t.Fatalf("ensure dirs: %v", err)
+	}
+	claudePath := writeMockClaude(t, t.TempDir())
+	quotedClaudePath := strings.ReplaceAll(claudePath, "'", "''")
+	if err := os.WriteFile(p.ConfigFile(), []byte("agent: claude\nagent_path_override:\n  claude: '"+quotedClaudePath+"'\n"), 0o644); err != nil {
+		t.Fatalf("write config: %v", err)
+	}
+
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	out, err := executeCmdWithContext(ctx,
+		"axi", "run",
+		"--direct",
+		"--intent", "validate direct worktree",
+		"--yes",
+		"--skip", "review,test,document,lint",
+	)
+	if err != nil {
+		t.Fatalf("axi run --direct failed: %v\n%s", err, out)
+	}
+	if !strings.Contains(out, "outcome: passed") {
+		t.Fatalf("direct run should report a passing outcome, got:\n%s", out)
+	}
+
+	database, err := db.Open(p.DB())
+	if err != nil {
+		t.Fatalf("open db: %v", err)
+	}
+	defer database.Close()
+	repo, err := database.GetRepoByPath(rawRoot)
+	if err != nil {
+		t.Fatalf("get auto-registered repo: %v", err)
+	}
+	if repo == nil {
+		t.Fatalf("repo %q was not auto-registered", rawRoot)
+	}
+
+	gitConfig, err := os.ReadFile(filepath.Join(rawRoot, ".git", "config"))
+	if err != nil {
+		t.Fatalf("read git config: %v", err)
+	}
+	if strings.Contains(string(gitConfig), `[remote "`+gate.RemoteName+`"]`) {
+		t.Fatalf("direct run should not create %q git remote", gate.RemoteName)
+	}
+	if _, err := os.Stat(p.RepoDir(repo.ID)); err == nil {
+		t.Fatalf("direct run should not create gate bare repo %q", p.RepoDir(repo.ID))
+	} else if !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("stat gate bare repo: %v", err)
 	}
 }
 

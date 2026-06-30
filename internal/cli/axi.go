@@ -1,6 +1,7 @@
 package cli
 
 import (
+	"context"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -98,6 +99,36 @@ func openAxiEnv(ensureDaemonConn bool) (*axiEnv, error) {
 	return env, nil
 }
 
+// openAxiDirectEnv is the direct-run variant of openAxiEnv. It trusts the
+// caller's current checkout and auto-registers it when no gate-backed repo
+// record exists, but still ensures and dials the daemon for run control.
+func openAxiDirectEnv(ctx context.Context, ensureDaemonConn bool) (*axiEnv, error) {
+	p, d, err := openResources()
+	if err != nil {
+		return nil, err
+	}
+	env := &axiEnv{p: p, d: d}
+	repo, err := findOrRegisterDirectRepo(ctx, d, ".")
+	if err != nil {
+		d.Close()
+		return nil, err
+	}
+	env.repo = repo
+	if ensureDaemonConn {
+		if err := daemon.EnsureDaemon(p); err != nil {
+			env.close()
+			return nil, fmt.Errorf("start daemon: %w", err)
+		}
+		client, err := ipc.Dial(p.Socket())
+		if err != nil {
+			env.close()
+			return nil, fmt.Errorf("connect to daemon: %w", err)
+		}
+		env.client = client
+	}
+	return env, nil
+}
+
 // runAxiHome renders the content-first home view: tool identity, repo, daemon
 // state, the active run (if any) with its gate, and recent runs - all from the
 // local database so it works whether or not the daemon is running.
@@ -169,7 +200,7 @@ func runAxiHome(cmd *cobra.Command) error {
 	help := []string{}
 	switch {
 	case currentActive == nil:
-		help = append(help, `Run `+"`"+`no-mistakes axi run --intent "<what the user set out to accomplish>"`+"`"+` to validate your changes`)
+		help = append(help, `Run `+"`"+`no-mistakes axi run --intent "<what the user set out to accomplish>"`+"`"+` to validate through the gate, or add `+"`"+`--direct`+"`"+` for current-worktree validation without push/PR/CI`)
 		if otherActive != nil {
 			help = append(help, fmt.Sprintf("Another active run is on %s; leave it alone unless you are working on that branch", otherActive.Branch))
 		}
@@ -213,7 +244,7 @@ func runsFields(runs []*db.Run, limit int) []toon.Field {
 // repo, and nothing otherwise.
 func repoInitHelp(err error) []string {
 	if err != nil && strings.Contains(err.Error(), "not initialized") {
-		return []string{"Run `no-mistakes init` to set up the gate in this repository"}
+		return []string{"Run `no-mistakes init` to set up the gate in this repository, or use `no-mistakes axi run --direct --intent \"...\"` for current-worktree validation without a gate"}
 	}
 	return nil
 }

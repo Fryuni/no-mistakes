@@ -4,13 +4,15 @@ description: Terminal UI layout, keybindings, and approval workflow.
 ---
 
 The TUI is how you interact with running pipelines. Launch it with
-`no-mistakes` or `no-mistakes attach`.
+`no-mistakes` or `no-mistakes attach`. Use `no-mistakes --direct --intent "..."`
+for an interactive current-worktree run without starting the daemon or creating
+a gate.
 
 Think of it as the control surface for the gate. It is optimized for one job:
 show you where the run is, why it paused, what changed, and what your choices
 are without making you bounce between logs, diffs, and provider tabs.
 
-Bare `no-mistakes` can also open the [Setup Wizard](/no-mistakes/guides/setup-wizard/) first when there is no active run on the current branch and you need to create one.
+Bare `no-mistakes` can also open the [Setup Wizard](/no-mistakes/guides/setup-wizard/) first when there is no active run on the current branch and you need to create one. `--direct` bypasses the wizard/daemon path, starts a local run in the current worktree, and skips `rebase`, `push`, `pr`, and `ci` by default.
 
 ## What the TUI is for
 

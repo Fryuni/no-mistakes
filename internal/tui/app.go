@@ -1,6 +1,8 @@
 package tui
 
 import (
+	"errors"
+	"fmt"
 	"time"
 
 	tea "github.com/charmbracelet/bubbletea"
@@ -8,11 +10,68 @@ import (
 	"github.com/kunchenguid/no-mistakes/internal/types"
 )
 
+// Controller abstracts the run operations the TUI needs.
+type Controller interface {
+	Subscribe(runID string) (<-chan ipc.Event, func(), error)
+	Respond(params *ipc.RespondParams) error
+	CancelRun(runID string) error
+	Rerun(repoID, branch string) (*ipc.RunInfo, error)
+}
+
+// IPCController implements Controller using the daemon IPC socket/client.
+type IPCController struct {
+	socketPath string
+	client     *ipc.Client
+}
+
+func NewIPCController(socketPath string, client *ipc.Client) *IPCController {
+	return &IPCController{socketPath: socketPath, client: client}
+}
+
+func (c *IPCController) Subscribe(runID string) (<-chan ipc.Event, func(), error) {
+	return ipc.Subscribe(c.socketPath, &ipc.SubscribeParams{RunID: runID})
+}
+
+func (c *IPCController) Respond(params *ipc.RespondParams) error {
+	if c.client == nil {
+		return errors.New("ipc client is nil")
+	}
+	var result ipc.RespondResult
+	return c.client.Call(ipc.MethodRespond, params, &result)
+}
+
+func (c *IPCController) CancelRun(runID string) error {
+	if c.client == nil {
+		return errors.New("ipc client is nil")
+	}
+	var result ipc.CancelRunResult
+	return c.client.Call(ipc.MethodCancelRun, &ipc.CancelRunParams{RunID: runID}, &result)
+}
+
+func (c *IPCController) Rerun(repoID, branch string) (*ipc.RunInfo, error) {
+	if c.client == nil {
+		return nil, errors.New("ipc client is nil")
+	}
+	var rerun ipc.RerunResult
+	if err := c.client.Call(ipc.MethodRerun, &ipc.RerunParams{RepoID: repoID, Branch: branch}, &rerun); err != nil {
+		return nil, err
+	}
+	var result ipc.GetRunResult
+	if err := c.client.Call(ipc.MethodGetRun, &ipc.GetRunParams{RunID: rerun.RunID}, &result); err != nil {
+		return nil, fmt.Errorf("load rerun: %w", err)
+	}
+	if result.Run == nil {
+		return nil, fmt.Errorf("load rerun: run %s not found", rerun.RunID)
+	}
+	return result.Run, nil
+}
+
 // Model is the root bubbletea model for the TUI.
 type Model struct {
 	// Connection.
 	socketPath     string
 	client         *ipc.Client
+	controller     Controller
 	events         <-chan ipc.Event
 	cancelSub      func()
 	runID          string
@@ -58,12 +117,18 @@ type Model struct {
 // NewModel creates a TUI model for the given run.
 // The client should already be connected to the daemon.
 func NewModel(socketPath string, client *ipc.Client, run *ipc.RunInfo) Model {
+	m := NewModelWithController(NewIPCController(socketPath, client), run)
+	m.socketPath = socketPath
+	m.client = client
+	return m
+}
+
+func NewModelWithController(controller Controller, run *ipc.RunInfo) Model {
 	syntheticSteps := len(run.Steps) == 0 && shouldBackfillPipelineSteps(run.Status, run.Steps, types.AllSteps())
 	steps := normalizePipelineSteps(run.ID, run.Status, run.Steps)
 	run.Steps = steps
 	m := Model{
-		socketPath:          socketPath,
-		client:              client,
+		controller:          controller,
 		runID:               run.ID,
 		subscriptionID:      1,
 		run:                 run,
@@ -292,7 +357,9 @@ func (m *Model) resetForRun(run *ipc.RunInfo) {
 	width, height := m.width, m.height
 	nextSubscriptionID := m.subscriptionID + 1
 	latestVersion := m.latestVersion
-	fresh := NewModel(m.socketPath, m.client, run)
+	fresh := NewModelWithController(m.controller, run)
+	fresh.socketPath = m.socketPath
+	fresh.client = m.client
 	fresh.width = width
 	fresh.height = height
 	fresh.subscriptionID = nextSubscriptionID
@@ -303,8 +370,16 @@ func (m *Model) resetForRun(run *ipc.RunInfo) {
 
 // Run starts the TUI program.
 func Run(socketPath string, client *ipc.Client, run *ipc.RunInfo, latestVersion string) error {
-	model := NewModel(socketPath, client, run)
+	return RunWithController(NewIPCController(socketPath, client), run, latestVersion)
+}
+
+func RunWithController(controller Controller, run *ipc.RunInfo, latestVersion string) error {
+	model := NewModelWithController(controller, run)
 	model.latestVersion = latestVersion
+	if ipcController, ok := controller.(*IPCController); ok {
+		model.socketPath = ipcController.socketPath
+		model.client = ipcController.client
+	}
 	p := tea.NewProgram(model, tea.WithAltScreen())
 	_, err := p.Run()
 	return err

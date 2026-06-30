@@ -354,7 +354,7 @@ func registerHandlers(srv *ipc.Server, mgr *RunManager, d *db.DB, shutdown func(
 		if err != nil {
 			return nil, fmt.Errorf("get steps: %w", err)
 		}
-		return &ipc.GetRunResult{Run: runToInfo(d, run, steps)}, nil
+		return &ipc.GetRunResult{Run: RunToInfo(d, run, steps)}, nil
 	})
 
 	srv.Handle(ipc.MethodGetRuns, func(_ context.Context, params json.RawMessage) (interface{}, error) {
@@ -372,7 +372,7 @@ func registerHandlers(srv *ipc.Server, mgr *RunManager, d *db.DB, shutdown func(
 			if err != nil {
 				return nil, fmt.Errorf("get steps for run %s: %w", r.ID, err)
 			}
-			infos = append(infos, *runToInfo(d, r, steps))
+			infos = append(infos, *RunToInfo(d, r, steps))
 		}
 		return &ipc.GetRunsResult{Runs: infos}, nil
 	})
@@ -393,7 +393,7 @@ func registerHandlers(srv *ipc.Server, mgr *RunManager, d *db.DB, shutdown func(
 		if err != nil {
 			return nil, fmt.Errorf("get steps: %w", err)
 		}
-		return &ipc.GetActiveRunResult{Run: runToInfo(d, run, steps)}, nil
+		return &ipc.GetActiveRunResult{Run: RunToInfo(d, run, steps)}, nil
 	})
 
 	srv.Handle(ipc.MethodRerun, func(ctx context.Context, params json.RawMessage) (interface{}, error) {
@@ -406,6 +406,18 @@ func registerHandlers(srv *ipc.Server, mgr *RunManager, d *db.DB, shutdown func(
 			return nil, err
 		}
 		return &ipc.RerunResult{RunID: runID}, nil
+	})
+
+	srv.Handle(ipc.MethodRunDirect, func(ctx context.Context, params json.RawMessage) (interface{}, error) {
+		var p ipc.RunDirectParams
+		if err := json.Unmarshal(params, &p); err != nil {
+			return nil, fmt.Errorf("invalid params: %w", err)
+		}
+		runID, err := mgr.HandleRunDirect(ctx, &p)
+		if err != nil {
+			return nil, err
+		}
+		return &ipc.RunDirectResult{RunID: runID}, nil
 	})
 
 	srv.Handle(ipc.MethodPushReceived, func(ctx context.Context, params json.RawMessage) (interface{}, error) {
@@ -468,7 +480,9 @@ func registerHandlers(srv *ipc.Server, mgr *RunManager, d *db.DB, shutdown func(
 	})
 }
 
-func runToInfo(d *db.DB, r *db.Run, steps []*db.StepResult) *ipc.RunInfo {
+// RunToInfo converts a persisted run and its step rows into the IPC snapshot
+// consumed by TUI and CLI surfaces.
+func RunToInfo(d *db.DB, r *db.Run, steps []*db.StepResult) *ipc.RunInfo {
 	info := &ipc.RunInfo{
 		ID:                 r.ID,
 		RepoID:             r.RepoID,
