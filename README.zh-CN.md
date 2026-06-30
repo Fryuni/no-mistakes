@@ -99,6 +99,7 @@ $ no-mistakes
 
 在 TUI 里你逐条处理 **finding**：**auto-fix** 类自动替你应用（或由你 approve 放行），**ask-user** 类需要你判断，由你 approve、fix 或 skip。
 每项检查变绿后，网关会把你的分支转发到配置的推送目标并替你开好 PR，不用手动 `git push origin`，也不用手写 PR 正文。
+如果想在不初始化网关、不启动 daemon 的情况下做一次交互式本地运行，可以在干净、已提交的特性分支上运行 `no-mistakes --direct --intent "..."`；它会在当前 worktree 中运行，并默认跳过 rebase、push、PR 和 CI。
 想让编码 agent 无人值守地走完同一套流程？
 用 `/no-mistakes`（见下文）。
 
@@ -107,7 +108,7 @@ $ no-mistakes
 每一处改动都走同一条流水线。改动就绪时，挑一个最贴合你当下工作方式的入口：
 
 - **`git push no-mistakes`** —— 显式的 Git 路径。把已提交的分支推给网关 remote，而不是 `origin`。
-- **`no-mistakes`** —— TUI。改完之后运行它（无需先提交），向导会带你建分支、提交、推过网关，然后挂到这次运行上。`no-mistakes -y` 会把这一切自动做完。
+- **`no-mistakes`** —— TUI。改完之后运行它（无需先提交），向导会带你建分支、提交、推过网关，然后挂到这次运行上。`no-mistakes -y` 会把这一切自动做完。需要同一个交互式 TUI 但不走 daemon/网关时，用 `no-mistakes --direct --intent "..."`；它会原地校验当前干净、已提交的特性分支，并跳过 rebase、push、PR 和 CI。
 - **`/no-mistakes`** —— agent skill。用 `/no-mistakes <task>` 让编码 agent 完成一个任务再过网关，或用裸 `/no-mistakes` 为已提交的工作过网关。它跑完流水线、让流水线应用安全的修复，并在任何需要人来拍板的地方停下来问你。
 
 `no-mistakes init` 会为 Claude Code 及其他 agent 安装 `/no-mistakes` skill。底层上这个 skill 驱动的是 `no-mistakes axi` —— 同一套审批流程的非交互式 TOON 接口。

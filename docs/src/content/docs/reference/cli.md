@@ -83,6 +83,7 @@ An active run on another branch does not block starting validation for the curre
 no-mistakes axi run --intent "the user's goal"
 no-mistakes axi run --intent "the user's goal" --skip test,lint
 no-mistakes axi run --intent "the user's goal" --yes
+no-mistakes axi run --direct --intent "local validation"
 ```
 
 | Flag | Type | Default | Description |
@@ -90,7 +91,10 @@ no-mistakes axi run --intent "the user's goal" --yes
 | `--intent` | `string` | (none) | What the user set out to accomplish; required to start a new run |
 | `-y`, `--yes` | `bool` | `false` | Auto-resolve every gate until a decision point or outcome |
 | `--skip` | `string` | (none) | Comma-separated pipeline steps to skip |
+| `--direct` | `bool` | `false` | Run in the current worktree without a no-mistakes gate |
 
+By default, `axi run` uses gate mode: it requires an initialized gate, pushes through `no-mistakes`, then runs rebase, review, test, document, lint, push, PR, and CI.
+With `--direct`, it auto-registers an uninitialized repo without creating a gate remote, runs in the current worktree, trusts the current `.no-mistakes.yaml`, and skips `rebase`, `push`, `pr`, and `ci` by default.
 `--intent` is not a description of the diff.
 It is the user's goal or request, and no-mistakes uses it verbatim instead of transcript inference.
 Err on the side of completeness: include the goal, important decisions and tradeoffs, constraints or approaches ruled in or out, and explicit requests that might otherwise look surprising in the diff.

@@ -10,6 +10,7 @@ intent → rebase → review → test → document → lint → push → pr → 
 ```
 
 Each step can produce findings, request approval, trigger auto-fix, or apply safe fixes during its own pass. Steps that encounter fatal errors stop the pipeline. Steps can also be pre-skipped when starting a run, skipped by the user, or skipped automatically by the pipeline.
+Direct current-worktree runs pre-skip `rebase`, `push`, `pr`, and `ci` by default; gate runs execute the full sequence unless you skip steps for that run.
 In the TUI, yolo mode is an explicit override that auto-resolves paused steps: `auto-fix` and `ask-user` findings are fixed once with every finding selected, fix-review gates are approved, and gates with only `no-op` findings are approved as-is.
 Every pipeline agent invocation is prompt-steered to keep intentional writes inside the run worktree and avoid mutating system state outside it.
 This is a soft boundary, not OS-level sandbox enforcement.
@@ -36,6 +37,7 @@ It can fail the run only if cleanup fails after the disambiguation agent leaves 
 ## Rebase
 
 Fetches the latest authoritative remote state, fetches the configured pushed-branch target, and rebases your branch onto those refs.
+Direct current-worktree runs skip this step by default.
 
 **Behavior:**
 - Fetches `origin/<default_branch>` from the remote into the worktree, and also fetches the pushed branch for non-default branches unless the push rewrote branch history
@@ -128,6 +130,7 @@ When `commands.lint` is empty, unresolved findings pause for approval instead of
 ## Push
 
 Pushes the validated branch to the configured push target.
+Direct current-worktree runs skip this step by default.
 
 **Behavior:**
 - If `commands.format` is set, runs it first
@@ -151,6 +154,7 @@ This step never requires approval - it runs automatically after review, test, do
 ## PR
 
 Creates or updates a pull request.
+Direct current-worktree runs skip this step by default.
 
 **Skipped when:**
 - The branch is the default branch
@@ -175,6 +179,7 @@ Stores the PR URL in the database and streams it to the TUI.
 ## CI
 
 Monitors PR health after creation and auto-fixes CI failures. Mergeability polling and merge-conflict handling now apply to both GitHub and GitLab.
+Direct current-worktree runs skip this step by default.
 
 **Active for GitHub, GitLab, and Bitbucket Cloud (`bitbucket.org`)**.
 
